@@ -1,0 +1,462 @@
+"""What the screens call. The dashboard is for everyone in accounts; setup is for System Managers and Tally Managers."""
+
+import json
+import re
+
+import frappe
+from frappe import _
+from frappe.utils import cint
+
+from tally_sync import __version__, activity, engine, settings
+from tally_sync.tally import dashboard
+from tally_sync.tally import live_sync as tally
+from tally_sync.tally.live_sync import TallyError
+from tally_sync.targets import TARGETS, public_catalogue, target_fields
+from tally_sync.templates import TEMPLATES
+
+ROLES = ("System Manager", "Tally Manager")
+DASHBOARD_ROLES = dashboard.PAGE_ROLES
+LAYOUT = ("Section Break", "Column Break", "Tab Break", "HTML", "Button", "Heading", "Fold", "Image", "Password", "Signature", "Geolocation", "Table", "Table MultiSelect")
+HIDDEN_MODULES = ("Core", "Custom", "Desk", "Email", "Automation", "Printing", "Website", "Workflow", "Integrations", "Social", "Tally Sync")
+SETTING_FIELDS = ("enabled", "tally_url", "timeout", "auto_retry", "max_attempts", "keep_logs_days", "notify_user", "round_off_ledger", "discount_ledger", "godown", "ledger_format",
+                  "customer_group", "sales_voucher_type", "credit_note_voucher_type", "keep_history_days", "sync_customers", "sync_items", "sync_invoices", "customer_companies")
+
+
+def has_app_permission():
+    return bool(set(DASHBOARD_ROLES) & set(frappe.get_roles()))
+
+
+def is_manager():
+    return bool(set(ROLES) & set(frappe.get_roles()))
+
+
+def only_managers():
+    frappe.only_for(ROLES)
+
+
+def boot(bootinfo):
+    """For the forms: DocTypes with a "Send to Tally" button, and whether sales invoices get "Sync". Never breaks the desk."""
+    try:
+        bootinfo.tally_sync = {"doctypes": list(engine.active_mappings()), "invoices": cint(settings.get().sync_invoices)}
+    except Exception:
+        bootinfo.tally_sync = {"doctypes": [], "invoices": 0}
+
+
+# ================================================================ DASHBOARD
+
+@frappe.whitelist()
+def start():
+    """What the page needs before its first screen."""
+    frappe.only_for(DASHBOARD_ROLES)
+    s, linked = settings.get(), settings.linked_companies()
+    return {"manager": is_manager(), "may_resend": bool({*ROLES, "Accounts Manager"} & set(frappe.get_roles())), "live": cint(s.enabled), "ready": bool(s.tally_url and linked), "version": __version__,
+            "companies": [c for c in frappe.get_list("Company", pluck="name", order_by="name asc", limit_page_length=0) if c in linked]}
+
+
+@frappe.whitelist()
+def activity_detail(name):
+    """The XML sent and Tally's reply, for one line of the history."""
+    only_managers()
+    return frappe.db.get_value("Tally Sync Activity", name, "details") or ""
+
+
+@frappe.whitelist(methods=["POST"])
+def send_again(doctype, name, log=""):
+    """From the "Needs attention" list. Anyone who may change the document may do this."""
+    frappe.only_for(DASHBOARD_ROLES)
+    if log:
+        d = frappe.get_doc("Tally Sync Log", log)
+        doctype, name = d.reference_doctype, d.reference_name
+    doctype = "Sales Invoice" if doctype == "Credit Note" else doctype
+    doc = frappe.get_doc(doctype, name)
+    doc.check_permission("submit" if frappe.get_meta(doctype).is_submittable else "write")
+    if not cint(settings.get().enabled):
+        frappe.throw(_("Live sync is paused. Switch it on first."))
+    if log:
+        return engine.sync(frappe.get_doc("Tally Mapping", d.mapping), doc, d.company)
+    if doctype in ("Customer", "Item"):
+        r = tally._run(doctype, name)
+        return {"status": "Success" if r.get("ok") else "Failed", "message": r.get("company_error") or r.get("error") or tally.last_error(doctype, name) or _("{0} is in Tally.").format(name)}
+    if doctype != "Sales Invoice":
+        frappe.throw(_("Open the document and send it from there."))
+    if doc.docstatus == 2:
+        r = tally.cancel_voucher(name, user=frappe.session.user)
+        return {"status": "Success" if r.get("ok") else "Failed", "message": r.get("error") or _("{0} is cancelled in Tally.").format(name)}
+    return _send_waiting(doc)
+
+
+def _send_waiting(doc):
+    """An invoice that waits for Tally, or whose reply was lost: with the figures confirmed in the popup, never others."""
+    store = tally._cache()
+    if store.hget(tally._UNSURE_KEY, doc.name):
+        if not tally._lock(doc.name):
+            frappe.throw(_("{0} is being synced right now.").format(doc.name))
+        try:
+            found = tally._after_lost_reply(doc, tally.resolve_open(tally.get_company(doc.company), tally.list_open_companies()))
+        except TallyError as e:
+            return {"status": "Failed", "message": str(e)}
+        finally:
+            tally._unlock(doc.name)
+        if found:
+            return {"status": "Success", "message": _("{0} had reached Tally: voucher ID {1}. It was not sent again.").format(doc.name, found["voucher_id"])}
+        return {"status": "Failed", "message": _("{0} is not in Tally. Open it and press Sync again.").format(doc.name)}
+    raw = store.hget(tally._PENDING_KEY, doc.name)
+    if not raw:
+        return {"status": "Failed", "message": _("Open {0} and press Sync.").format(doc.name)}
+    data = json.loads(raw)
+    data.pop("_user", None)
+    r = tally._push_configured(doc, data, from_queue=True)
+    if r.get("queued"):
+        return {"status": "Failed", "message": r["message"]}
+    return {"status": "Success" if r.get("ok") else "Failed", "message": r.get("error") or _("{0} is in Tally: voucher ID {1}.").format(doc.name, r.get("voucher_id"))}
+
+
+@frappe.whitelist(methods=["POST"])
+def allow_resync(invoice):
+    """The voucher was deleted in Tally by hand: let the Sync button send this invoice again. Tally is asked first."""
+    frappe.only_for((*ROLES, "Accounts Manager"))
+    doc = frappe.get_doc("Sales Invoice", invoice)
+    doc.check_permission("submit")
+    memory = tally.voucher_memory(doc.name) or {}
+    try:
+        company = tally.resolve_open(tally.get_company(doc.company), tally.list_open_companies())
+        voucher = tally._find_voucher(doc, company, memory)
+    except TallyError as e:
+        frappe.throw(_("Tally has to be checked first: {0}").format(str(e)))
+    if voucher:
+        frappe.throw(_("{0} is still in Tally (voucher ID {1}). Delete that voucher in Tally first.").format(doc.name, voucher["id"]))
+    tally._forget(doc.name)
+    activity.add(action="note", document_type="Sales Invoice", document=doc.name, tally_company=company, how="Dashboard",
+                 message="Its voucher is not in Tally any more, so it may be sent again with the Sync button.")
+    return {"ok": True}
+
+
+# ================================================================ SETUP
+
+@frappe.whitelist()
+def bootstrap():
+    only_managers()
+    s, linked = settings.get(), {r.company: r for r in settings.get().get("companies") or []}
+    companies = frappe.get_all("Company", fields=["name", "abbr"], order_by="name")
+    return {
+        "settings": {f: s.get(f) for f in SETTING_FIELDS},
+        "companies": [{"company": c["name"], "abbr": c["abbr"], "tally_company": (linked[c["name"]].tally_company or "") if c["name"] in linked else "",
+                       "enabled": cint(linked[c["name"]].enabled) if c["name"] in linked else 0} for c in companies],
+        "mappings": mapping_list(), "catalogue": public_catalogue(),
+        "templates": [{"key": k, "title": t["title"], "document_type": t["document_type"], "target": t["target"]} for k, t in TEMPLATES.items()
+                      if frappe.db.exists("DocType", t["document_type"])],
+    }
+
+
+def mapping_list():
+    rows = frappe.get_all("Tally Mapping", fields=["name", "title", "enabled", "document_type", "target", "send_on", "template"], order_by="creation asc")
+    return [{**r, "target_label": TARGETS[r["target"]]["label"], "group": TARGETS[r["target"]]["group"], "tested": TARGETS[r["target"]]["tested"]}
+            for r in rows if r["target"] in TARGETS]
+
+
+@frappe.whitelist(methods=["POST"])
+def save_settings(values=None, companies=None, ledger_map=None):
+    only_managers()
+    s = frappe.get_doc(settings.SETTINGS)
+    for key, value in (frappe.parse_json(values) or {}).items():
+        if key in SETTING_FIELDS:
+            s.set(key, value.strip() if isinstance(value, str) else value)
+    if s.tally_url and not re.match(r"^https?://[^\s/]+/?$", s.tally_url):
+        frappe.throw(_("The Tally address must look like http://100.64.0.5:9000"))
+    if companies is not None:
+        s.set("companies", [{"company": c["company"], "tally_company": (c.get("tally_company") or "").strip(), "enabled": cint(c.get("enabled"))}
+                            for c in frappe.parse_json(companies) if (c.get("tally_company") or "").strip()])
+    if ledger_map is not None:  # {account: ledger}; an empty name goes back to the ERPNext name
+        current = settings.ledger_map()
+        current.update(frappe.parse_json(ledger_map))
+        s.set("ledger_map", [{"account": a, "tally_ledger": l.strip()} for a, l in current.items() if (l or "").strip()])
+    s.save()
+    return {"ok": True}
+
+
+def _base(name):
+    """'ABC Traders Private Limited' and 'ABC TRADERS PVT LTD - FY 2026-27' -> 'ABC TRADERS'."""
+    words = " ".join((name or "").split())
+    cut = re.search(r"\s*(\(|-|,|\bprivate\b|\bpvt\b|\blimited\b|\bltd\b|\bllp\b|\bfy\b|\b20\d\d\b|\bfrom\b)", words, re.I)
+    return words[: cut.start()].strip() if cut and cut.start() else words
+
+
+def _without_year(name):
+    """'ABC TRADERS PVT LTD - FY 2026-27' -> 'ABC TRADERS PVT LTD': next year's company is found too."""
+    cut = re.search(r"\s*[-(,]?\s*(\bFY\b|\bF\.Y\.|\bfrom\b|\(?\b20\d\d\b).*$", " ".join((name or "").split()), re.I)
+    return (name[: cut.start()].strip() if cut and cut.start() else name) if " ".join(name.split()) == name else name
+
+
+@frappe.whitelist(methods=["POST"])
+def test_connection():
+    """Which companies are open in Tally, and which ERPNext company each one looks like."""
+    only_managers()
+    try:
+        names = [n for n in tally.list_open_companies() if n]
+    except TallyError as e:
+        return {"ok": False, "message": str(e)}
+    suggestions = {}
+    for c in frappe.get_all("Company", pluck="name"):
+        same = {_without_year(n) for n in names if _base(n).casefold() == _base(c).casefold()}
+        if len(same) == 1:
+            suggestions[c] = same.pop()
+    return {"ok": True, "open": names, "suggestions": suggestions}
+
+
+@frappe.whitelist(methods=["POST"])
+def quick_setup():
+    """One click: add every ready-made mapping this site can use, switched off."""
+    only_managers()
+    have = set(frappe.get_all("Tally Mapping", pluck="template"))
+    made = []
+    for key, t in TEMPLATES.items():
+        if key in have or not frappe.db.exists("DocType", t["document_type"]):
+            continue
+        frappe.get_doc({"doctype": "Tally Mapping", **from_template(key)}).insert()
+        made.append(t["title"])
+    engine.clear_cache()
+    return {"made": made, "mappings": mapping_list()}
+
+
+# ================================================================ FIELDS OF ANY DOCTYPE
+
+@frappe.whitelist()
+def doctypes():
+    only_managers()
+    rows = frappe.get_all("DocType", filters={"istable": 0, "issingle": 0}, fields=["name", "module", "custom", "is_submittable"], order_by="name")
+    return [r for r in rows if (r["module"] not in HIDDEN_MODULES or r["custom"]) and r["name"] not in (*engine.CORE, "Address", "Contact", "Bank Account")]
+
+
+def _fields(doctype, prefix=""):
+    out = [{"path": f"{prefix}name", "label": "ID", "type": "Data", "link": ""}]
+    meta = frappe.get_meta(doctype)
+    for df in meta.fields:
+        if df.fieldtype not in LAYOUT:
+            out.append({"path": prefix + df.fieldname, "label": df.label or df.fieldname, "type": df.fieldtype, "link": df.options if df.fieldtype == "Link" else ""})
+    names = {df.fieldname for df in meta.fields}
+    return [{"path": prefix + k, "label": label, "type": "Worked out", "link": ""} for k, (label, needs) in engine.VIRTUAL.items() if needs in names] + out
+
+
+@frappe.whitelist()
+def doctype_fields(doctype, prefix=""):
+    """The document's own fields, then one group per child table. With a prefix: the fields of a linked document."""
+    only_managers()
+    if prefix:
+        return [{"table": "", "label": doctype, "fields": _fields(doctype, prefix)}]
+    meta = frappe.get_meta(doctype)
+    groups = [{"table": "", "label": doctype, "fields": _fields(doctype)}]
+    if meta.get_field(f"{doctype.lower()}_primary_address"):
+        groups[0]["fields"].insert(1, {"path": engine.ADDRESS, "label": "Primary address", "type": "Link", "link": "Address", "only_open": 1})
+    return groups + [{"table": df.fieldname, "label": df.label or df.fieldname, "fields": _fields(df.options, f"{df.fieldname}.")}
+                     for df in meta.fields if df.fieldtype in ("Table", "Table MultiSelect")]
+
+
+def _path_ok(doctype, path):
+    """True when every step of "items.item_code.gst_hsn_code" exists on this site."""
+    current, parts = doctype, path.split(".")
+    for n, part in enumerate(parts):
+        last = n == len(parts) - 1
+        if part in engine.VIRTUAL:
+            return last and frappe.get_meta(current).get_field(engine.VIRTUAL[part][1]) is not None
+        if part == engine.ADDRESS:
+            current = "Address"
+            continue
+        if part == "name":
+            return last
+        df = frappe.get_meta(current).get_field(part)
+        if not df or df.fieldtype == "Password":
+            return False
+        if last:
+            return df.fieldtype not in LAYOUT
+        current = df.options if df.fieldtype in ("Link", "Table", "Table MultiSelect") else None
+        if not current:
+            return False
+    return False
+
+
+# ================================================================ MAPPINGS
+
+def from_template(key):
+    t = TEMPLATES[key]
+    rows = []
+    for target_field, source in t["fields"].items():
+        if source.startswith("="):
+            rows.append({"target_field": target_field, "source_type": "Fixed", "fixed_value": source[1:]})
+        elif _path_ok(t["document_type"], source):
+            rows.append({"target_field": target_field, "source_type": "Field", "source": source})
+    conditions = [c for c in t["conditions"] if _path_ok(t["document_type"], c["field"])]
+    voucher = TARGETS[t["target"]]["kind"] == "voucher"
+    return {"title": t["title"], "document_type": t["document_type"], "target": t["target"], "send_on": t["send_on"], "enabled": 0, "template": key,
+            "update_existing": t.get("update_existing", 0 if voucher else 1), "create_missing": 1, "cancel_in_tally": 0,
+            "company_mode": t.get("company_mode", "From the document"), "conditions": json.dumps(conditions), "fields_map": rows}
+
+
+SAME = {"name": ("title", "name"), "number": ("name",), "date": ("posting_date", "transaction_date", "date"), "party": ("customer", "supplier", "party"),
+        "total": ("@total", "grand_total", "total", "amount"), "item": ("item_code", "item"), "qty": ("stock_qty", "qty", "quantity"), "unit": ("stock_uom", "uom", "unit"),
+        "amount": ("base_amount", "amount"), "ledger": ("account", "account_head", "income_account", "expense_account"), "narration": ("remarks", "description"),
+        "reference": ("reference_no", "bill_no"), "reference_date": ("reference_date", "bill_date"), "mobile": ("mobile_no", "mobile"), "email": ("email_id", "email"),
+        "hsn": ("gst_hsn_code",), "parent": (), "debit": ("debit",), "credit": ("credit",)}
+
+
+@frappe.whitelist()
+def auto_map(doctype, target):
+    """Fill the mapping: the ready-made one for this pair if there is one, else fields with matching names."""
+    only_managers()
+    for key, t in TEMPLATES.items():
+        if t["document_type"] == doctype and t["target"] == target:
+            return from_template(key)
+    meta, rows = frappe.get_meta(doctype), []
+    tables = [df for df in meta.fields if df.fieldtype == "Table"]
+
+    def pick(names, prefix, dt, label):
+        have = {f["path"][len(prefix):]: f for f in _fields(dt, prefix)}
+        for n in names:
+            if n in have:
+                return prefix + n
+        return next((f["path"] for f in have.values() if f["label"].strip().lower() == label.lower()), None)
+
+    for section in TARGETS[target]["sections"]:
+        best = {}
+        if section["table"]:
+            for df in tables:
+                found = {f["key"]: pick(SAME.get(f["key"], (f["key"],)), f"{df.fieldname}.", df.options, f["label"]) for f in section["fields"]}
+                found = {k: v for k, v in found.items() if v}
+                if len(found) > max(len(best), 1):
+                    best = found
+        else:
+            best = {f["key"]: pick(SAME.get(f["key"], (f["key"],)), "", doctype, f["label"]) for f in section["fields"]}
+        rows += [{"target_field": f"{section['key']}.{k}", "source_type": "Field", "source": v} for k, v in best.items() if v]
+    if TARGETS[target].get("parent"):
+        rows.append({"target_field": "main.parent", "source_type": "Fixed", "fixed_value": TARGETS[target]["parent"]})
+    voucher = TARGETS[target]["kind"] == "voucher"
+    return {"title": f"{meta.name} to {TARGETS[target]['label']}", "document_type": doctype, "target": target, "enabled": 0, "template": "",
+            "send_on": "Save" if not voucher else "Submit" if meta.is_submittable else "Manual", "update_existing": 0 if voucher else 1, "create_missing": 1,
+            "cancel_in_tally": 0, "company_mode": "From the document", "conditions": "[]", "fields_map": rows}
+
+
+MAPPING_FIELDS = ("title", "enabled", "document_type", "target", "send_on", "update_existing", "create_missing", "cancel_in_tally", "company_mode", "conditions", "template")
+
+
+@frappe.whitelist()
+def get_mapping(name):
+    only_managers()
+    m = frappe.get_doc("Tally Mapping", name)
+    return {"name": m.name, **{f: m.get(f) for f in MAPPING_FIELDS},
+            "fields_map": [{k: r.get(k) or "" for k in ("target_field", "source_type", "source", "fixed_value", "transform")} for r in m.fields_map]}
+
+
+def _mapping_doc(data, save=False):
+    data = frappe.parse_json(data)
+    values = {f: data.get(f) for f in MAPPING_FIELDS if f in data}
+    if not isinstance(values.get("conditions"), str):
+        values["conditions"] = json.dumps(values.get("conditions") or [])
+    rows = [{k: r.get(k) or "" for k in ("target_field", "source_type", "source", "fixed_value", "transform")} for r in data.get("fields_map") or []]
+    if data.get("name") and save:
+        m = frappe.get_doc("Tally Mapping", data["name"])
+        m.update(values)
+    else:
+        m = frappe.get_doc({"doctype": "Tally Mapping", **values})
+    m.set("fields_map", rows)
+    return m
+
+
+@frappe.whitelist(methods=["POST"])
+def save_mapping(data):
+    only_managers()
+    m = _mapping_doc(data, save=True)
+    m.save()
+    return get_mapping(m.name)
+
+
+@frappe.whitelist(methods=["POST"])
+def toggle_mapping(name, enabled):
+    only_managers()
+    m = frappe.get_doc("Tally Mapping", name)
+    m.enabled = cint(enabled)
+    m.save()
+    return mapping_list()
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_mapping(name):
+    only_managers()
+    if frappe.db.count("Tally Sync Log", {"mapping": name, "status": ["in", ["Success", "Check Tally", "Sending"]]}):
+        frappe.throw(_("This mapping has already sent documents, and its history stops them being sent twice. Switch it off instead."))
+    for log in frappe.get_all("Tally Sync Log", filters={"mapping": name}, pluck="name"):
+        frappe.delete_doc("Tally Sync Log", log, ignore_permissions=True)
+    frappe.delete_doc("Tally Mapping", name)
+    return mapping_list()
+
+
+@frappe.whitelist()
+def sample_docs(doctype, txt=""):
+    only_managers()
+    filters = {"name": ["like", f"%{txt}%"]} if txt else {}
+    if frappe.get_meta(doctype).is_submittable:
+        filters["docstatus"] = 1
+    return frappe.get_list(doctype, filters=filters, pluck="name", order_by="creation desc", limit=10)
+
+
+@frappe.whitelist(methods=["POST"])
+def preview(data, docname):
+    """What Tally would get for one real document. Sends nothing."""
+    only_managers()
+    m = _mapping_doc(data)
+    doc = frappe.get_doc(m.document_type, docname)
+    doc.check_permission("read")
+    company = (engine.companies_for(m, doc) or [None])[0]
+    out = {"company": company, "applies": True}
+    try:
+        out["applies"] = engine.matches(m, doc)
+        values, _reader = engine.read_values(m, doc, company)
+        out["values"] = {k: v if isinstance(v, (int, float, list)) else str(v) for k, v in values.items()}
+        out["xml"] = engine.render(m, doc, company)[0]
+        out["ok"] = True
+    except TallyError as e:
+        out.update(ok=False, message=str(e))
+    return json.loads(json.dumps(out, default=str))
+
+
+# ================================================================ LEDGERS
+
+@frappe.whitelist()
+def ledgers(company, check=0):
+    """Every ERPNext account of a company with the Tally ledger it goes to, and whether that ledger exists."""
+    only_managers()
+    mapped, have = settings.ledger_map(), None
+    message = ""
+    if cint(check):
+        try:
+            have = tally.fetch_objects("Ledger", company=engine.tally_company(company))
+        except TallyError as e:
+            message = str(e)
+    known = {r["name"].lower() for r in have} if have is not None else None
+    rows = []
+    for a in frappe.get_all("Account", filters={"company": company, "is_group": 0}, fields=["name", "account_type", "root_type"], order_by="name"):
+        name = mapped.get(a["name"]) or tally.ledger_for_account(a["name"], company)
+        rows.append({"account": a["name"], "type": a["account_type"] or a["root_type"] or "", "ledger": name, "custom": a["name"] in mapped,
+                     "found": None if known is None else name.lower() in known})
+    return {"rows": rows, "names": sorted(r["name"] for r in have or []), "message": message}
+
+
+# ================================================================ SENDING
+
+@frappe.whitelist(methods=["POST"])
+def retry(name, force=0):
+    """Send one log entry again. force: the user has checked that the voucher is not in Tally."""
+    only_managers()
+    d = frappe.get_doc("Tally Sync Log", name)
+    return engine.sync(frappe.get_doc("Tally Mapping", d.mapping), frappe.get_doc(d.reference_doctype, d.reference_name), d.company, force=cint(force))
+
+
+@frappe.whitelist(methods=["POST"])
+def send(doctype, name):
+    """The "Send to Tally" button on a form: anyone who may submit (or save) the document may use it."""
+    doc = frappe.get_doc(doctype, name)
+    doc.check_permission("submit" if frappe.get_meta(doctype).is_submittable else "write")
+    if not cint(settings.get().enabled):
+        frappe.throw(_("Live sync is paused in Tally Sync."))
+    results = []
+    for m in engine.active_mappings().get(doctype, []):
+        results += engine.run(m["name"], doctype, name)
+    return results or [{"status": "Skipped", "message": _("No mapping applies to this document.")}]

@@ -1,0 +1,235 @@
+"""python dev/test_app.py   Runs the real app code against dev/sim.py."""
+import json, os, random, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sim
+from sim import AB, CO, DB, TALLY, frappe, invoice, new
+
+from tally_sync import api, engine
+from tally_sync.tally import live_sync
+
+good = bad = 0
+def ok(what, cond, info=""):
+    global good, bad
+    good, bad = good + bool(cond), bad + (not cond)
+    if not cond: print("FAIL", what, info)
+def fails(what, fn, part):
+    try: fn(); ok(what, False, "no error")
+    except Exception as e: ok(what, part.lower() in str(e).lower(), repr(e))
+def last(name, dt=None):
+    rows = [r for r in DB["Tally Sync Log"].values() if r["reference_name"] == name and (not dt or r["reference_doctype"] == dt)]
+    return rows[-1] if rows else {}
+T1 = "NOVA WINDOWS PVT LTD - FY 2026-27"
+
+def V(name): return next((v for k, v in B["vouchers"].items() if k.endswith("-" + name)), None)
+def push(name, **over): return live_sync.push_configured_invoice(sim.popup(name, **over))
+def history(name): return [r for r in sorted(DB["Tally Sync Activity"].values(), key=lambda r: str(r["time"])) if r["document"] == name]
+def task(name): return next((r for r in dashboard.get_data("attention")["rows"] if r["name"] == name), None)
+def amounts(v): return {x.findtext("LEDGERNAME"): x.findtext("AMOUNT") for x in v["el"].iter("LEDGERENTRIES.LIST")}
+from tally_sync import activity, install, memory
+from tally_sync.tally import dashboard
+
+url = sim.start(); B = TALLY.books[T1]
+# --- upgrade from the single file: settings, history and memory come over
+frappe.conf.update(tally_url="http://10.0.0.9:9000", tally_company_match={"Nova Windows": "NOVA WINDOWS"}, tally_ledger_map={f"Cash - {AB}": "Cash", "Gone - X": "Y"})
+new("Client Script", name="old popup", dt="Sales Invoice", enabled=1, script="method: 'push_configured_invoice'").insert(); new("Client Script", name="other", dt="Sales Invoice", enabled=1, script="something").insert()
+S = "Tally sync success: Sales Invoice "
+for n, (title, text) in enumerate((
+    (S + "OLD-1 -> Testing Company (voucher created from Sync button)", "Sales voucher created in 'Testing Company' (Tally voucher id 21).\nConfigured values: X 1 Nos = 10.00; no GST; round off 0.00; total 10.00\nPayload: " + json.dumps({"customer": 'Kavi "K" & Sons'}) + "\n\n---- XML sent to Tally ----\n<A/>"),
+    (S + "OLD-2 -> Testing Company (voucher created from Sync button)", "Sales voucher created in 'Testing Company' (Tally voucher id 22).\nConfigured values: total 20.00"),
+    (S + "OLD-2 -> Testing Company (voucher cancelled)", "Sales voucher cancelled in 'Testing Company' (Tally voucher id 22)."),
+    (S.replace("success", "success (resync allowed)") + "OLD-3 -> Testing Company (voucher created from Sync button)", "Sales voucher created in 'Testing Company' (Tally voucher id 23)."),
+    ("Tally sync failed: Customer Old Man", "no lead"), ("Something else", "x"))):
+    new("Error Log", name=f"E{n}", method=title, error=text).insert(); DB["Error Log"][f"E{n}"]["creation"] = f"2026-12-1{n} 10:00:00"
+frappe.cache.hset(live_sync._PENDING_KEY, b"WAIT-1", '{"a": 1}')
+DB["Tally Sync Settings"] = {}; install.after_install(); s = frappe.get_doc("Tally Sync Settings")
+ok("upgrade keeps settings", s.tally_url == "http://10.0.0.9:9000" and [(r.company, r.tally_company) for r in s.companies] == [(CO, "NOVA WINDOWS")] and len(s.ledger_map) == 1 and "Lead" in s.customer_companies)
+ok("old popup off, other script untouched", DB["Client Script"]["old popup"]["enabled"] == 0 and DB["Client Script"]["other"]["enabled"] == 1)
+ok("history comes over", len(DB["Tally Sync Activity"]) == 5 and history("OLD-1")[0]["amount"] == 10 and history("OLD-1")[0]["party"] == 'Kavi "K" & Sons' and str(history("OLD-1")[0]["time"]).startswith("2026-12-10") and "<A/>" in history("OLD-1")[0]["details"], history("OLD-1"))
+ok("memory comes over", live_sync._synced_before("OLD-1") and live_sync.voucher_memory("OLD-1")["voucher_id"] == "21" and live_sync.voucher_memory("OLD-2")["cancelled"] and not live_sync._synced_before("OLD-3") and memory.STORE.hkeys(live_sync._PENDING_KEY) == ["WAIT-1"])
+ok("again: nothing twice", activity.bring_over_error_log() == 0 and len(DB["Tally Sync Activity"]) == 5)
+frappe.conf.clear(); frappe.cache.h.clear(); DB["Tally Sync Activity"].clear(); DB["Tally Sync Memory"].clear(); DB["Error Log"].clear()
+
+# --- setup, as the screens do it
+DB["Tally Sync Settings"] = {}; install.after_install()
+ok("new site: every linked company", frappe.get_doc("Tally Sync Settings").customer_companies == "All linked companies")
+ok("not ready yet", not api.start()["ready"])
+api.save_settings({"tally_url": url, "timeout": 2})
+fails("bad address refused", lambda: api.save_settings({"tally_url": "javascript:alert(1)"}), "must look like")
+t = api.test_connection()
+ok("connection finds companies", t["ok"] and t["suggestions"] == {CO: "NOVA WINDOWS PVT LTD", "Testing Company": "Testing Company"}, t)
+ok("year left out", [api._without_year(n) for n in ("A PVT LTD - FY 2026-27", "A Ltd (2026-27)", "B from 1-Apr-26", "Studio 2020", "2026 Traders", "Fyne Ltd")] == ["A PVT LTD", "A Ltd", "B", "Studio", "2026 Traders", "Fyne Ltd"], [api._without_year(n) for n in ("A PVT LTD - FY 2026-27", "A Ltd (2026-27)", "B from 1-Apr-26", "Studio 2020", "2026 Traders", "Fyne Ltd")])
+api.save_settings(companies=[{"company": CO, "tally_company": "NOVA WINDOWS PVT LTD", "enabled": 1}])
+ok("ready", api.start()["ready"] and api.start()["companies"] == [CO])
+made = api.quick_setup()
+ok("ready-made mappings, all off", len(made["made"]) == 17 and not any(m["enabled"] for m in made["mappings"]), made["made"])
+ok("quick setup twice adds none", api.quick_setup()["made"] == [])
+MAP = {m["template"]: m["name"] for m in api.mapping_list()}
+def on(key, **kw):
+    m = frappe.get_doc("Tally Mapping", MAP[key]); m.update({"enabled": 1, **kw}); m.save()
+fails("core documents need no mapping", lambda: frappe.get_doc({"doctype": "Tally Mapping", "title": "x", "document_type": "Sales Invoice", "target": "sales", "fields_map": []}).insert(), "built in")
+
+# --- company links are exact on the ERPNext side
+new("Company", name=CO + " Exports", company_name="x", abbr="X").insert()
+fails("a longer company name is not linked", lambda: live_sync.get_company(CO + " Exports"), "not linked"); ok("popup says so", live_sync.linked_company(CO + " Exports") == "" and live_sync.linked_company(CO))
+DB["Company"].pop(CO + " Exports")
+
+# --- masters live on save
+c = frappe.get_doc("Customer", "ARJUN M"); c.save(); sim.flush(); led = B["Ledger"].get("arjun m")
+ok("customer created", led is not None and history("ARJUN M")[-1]["action"] == "created" and history("ARJUN M")[-1]["company"] == CO, history("ARJUN M"))
+ok("customer details", led.findtext("PARENT") == "Sundry Debtors" and led.findtext(".//GSTIN") == "33ABCDE1234F1Z5" and led.findtext(".//PINCODE") == "641001")
+a = frappe.get_doc("Address", "Arjun-Billing"); a.pincode = "641002"; a.save(); sim.flush()
+ok("address edit updates ledger", B["Ledger"]["arjun m"].findtext(".//PINCODE") == "641002" and history("ARJUN M")[-1]["action"] == "altered")
+i = frappe.get_doc("Item", "SL001"); i.save(); sim.flush()
+ok("item with groups and unit", "sl001" in B["StockItem"] and "sliding" in B["StockGroup"] and "windows" in B["StockGroup"] and "nos" in B["Unit"], history("SL001"))
+DB["Customer"]["ARJUN MOHAN"] = {**DB["Customer"].pop("ARJUN M"), "name": "ARJUN MOHAN"}
+DB["Address"]["Arjun-Billing"]["links"][0]["link_name"] = "ARJUN MOHAN"
+from tally_sync import events
+events.on_rename(frappe.get_doc("Customer", "ARJUN MOHAN"), "after_rename", "ARJUN M", "ARJUN MOHAN", False); sim.flush()
+ok("rename keeps one ledger", "arjun mohan" in B["Ledger"] and "arjun m" not in B["Ledger"], history("ARJUN MOHAN"))
+api.save_settings({"customer_companies": "The company of the customer's Lead"}); frappe.get_doc("Customer", "Kavi & Sons").save(); sim.flush()
+ok("lead rule: named in the list, not retried", task("Kavi & Sons")["state"] == "blocked" and "no Lead" in task("Kavi & Sons")["message"] and not live_sync.failed_names("Customer"), task("Kavi & Sons"))
+api.save_settings({"customer_companies": "All linked companies"}); r = api.send_again("Customer", "Kavi & Sons"); ok("send again", r["status"] == "Success" and "kavi & sons" in B["Ledger"] and not task("Kavi & Sons"), r)
+api.save_settings({"sync_items": 0}); n = len(TALLY.requests); frappe.get_doc("Item", "SL001").save(); sim.flush(); ok("items switched off", len(TALLY.requests) == n); api.save_settings({"sync_items": 1})
+
+# --- sales invoice: only the popup's figures, once
+KS = dict(party="Kavi & Sons")
+invoice("SINV-1", **KS); sim.flush(); ok("submit alone sends nothing", not B["vouchers"])
+r = push("SINV-1"); ok("popup sends", r["ok"] and r["tally_voucher_id"] == V("SINV-1")["id"], r)
+ok("invoice figures", amounts(V("SINV-1")) == {"Kavi & Sons": "-3953.00", "Output SGST @ 9%": "301.52", "Output CGST @ 9%": "301.52", "Round Off": "-0.29"}, amounts(V("SINV-1")))
+h = history("SINV-1")[-1]; ok("history line", (h["action"], h["amount"], h["party"], h["company"], h["tally_company"], h["how"], h["voucher_id"]) == ("created", 3953, "Kavi & Sons", CO, T1, "Sync button", V("SINV-1")["id"]) and "<VOUCHER" in h["details"] and "<" not in h["message"], h)
+n = len(TALLY.requests); r = push("SINV-1"); ok("second press sends nothing", not r["ok"] and "already in Tally" in r["error"] and len(TALLY.requests) == n, r)
+frappe.cache.__init__(); DB["Error Log"] = {}; DB["Tally Sync Activity"].clear(); r = push("SINV-1"); ok("cache, logs and history gone: still never twice", not r["ok"] and "already in Tally" in r["error"] and len(TALLY.requests) == n, r)
+r = push(invoice("SINV-DRAFT", submit=False, **KS).name); ok("draft never sent", not r["ok"] and "submitted" in r["error"])
+r = push(invoice("SINV-3", company="Sample Studio", **KS).name); ok("unlinked company sends nothing", not r["ok"] and "not linked" in r["error"] and not V("SINV-3") and task("SINV-3")["state"] == "failed", r)
+invoice("CN-1", sign=-1, return_against="SINV-1", **KS); r = push("CN-1"); ok("credit note", r["ok"] and r["voucher_type"] == "Credit Note" and history("CN-1")[-1]["document_type"] == "Credit Note", r)
+frappe.session.user = "nobody@example.com"; ok("no permission, no send", "permission" in push(invoice("SINV-NP", **KS).name)["error"]); frappe.session.user = "Administrator"
+
+# --- a customer without a Lead, made by its first invoice
+api.save_settings({"customer_companies": "The company of the customer's Lead"}); new("Customer", name="Walk In", customer_name="Walk In").insert(); sim.flush()
+ok("no lead: listed", task("Walk In")["state"] == "blocked"); r = push(invoice("SINV-W", party="Walk In").name); ok("its invoice makes it, and the list is clear", r["ok"] and "walk in" in B["Ledger"] and not task("Walk In"), r)
+api.save_settings({"customer_companies": "All linked companies"})
+B["Ledger"].pop("round off"); r = push(invoice("SINV-RO", party="Walk In").name); B["Ledger"]["round off"] = None
+ok("missing ledger names the screen, not a config key", "Ledgers page" in r["error"] and "tally_" not in r["error"], r)
+
+# --- lost reply: Tally is asked before anything is sent again
+TALLY.mode = "lose_reply"; r = push(invoice("SINV-4", **KS).name); TALLY.mode = "ok"; n = len(B["vouchers"])
+ok("lost reply", not r["ok"] and r["voucher_attempted"] and task("SINV-4")["state"] == "check", (r, task("SINV-4")))
+r = push("SINV-4"); ok("found in Tally, not sent twice", r["ok"] and r["recovered"] and len(B["vouchers"]) == n and r["tally_voucher_id"] == V("SINV-4")["id"] and not task("SINV-4"), r)
+ok("amount kept", live_sync.voucher_memory("SINV-4")["sent"] == 3953 and history("SINV-4")[-1]["amount"] == 3953, history("SINV-4")[-1])
+TALLY.mode = "lose_reply"; push(invoice("SINV-4B", **KS).name); TALLY.mode = "ok"; engine.retry_failed(); ok("the schedule finds it too", live_sync._already_sent("SINV-4B") and not task("SINV-4B"))
+TALLY.mode = "lose_reply"; push(invoice("SINV-4C", **KS).name); TALLY.mode = "ok"; B["vouchers"].pop(next(k for k in B["vouchers"] if k.endswith("-SINV-4C")))
+r = api.send_again("Sales Invoice", "SINV-4C"); ok("not there: says so", r["status"] == "Failed" and "not in Tally" in r["message"], r); r = push("SINV-4C"); ok("and can be sent", r["ok"] and not r.get("recovered") and V("SINV-4C"), r)
+
+# --- Tally off: waits, then goes by itself with the popup's figures and the user's name
+address = api.settings.get().tally_url; api.save_settings({"tally_url": "http://127.0.0.1:9"}); frappe.session.user = "meena@example.com"; sim.ROLES["meena@example.com"] = ["Accounts User"]
+r = push(invoice("SINV-5", **KS).name); frappe.session.user = "Administrator"; ok("queued", r["ok"] and r["queued"] and task("SINV-5")["state"] == "waiting", r)
+api.save_settings({"tally_url": address, "auto_retry": 0}); engine.retry_failed(); h = history("SINV-5")[-1]; ok("sent by the schedule", V("SINV-5") and h["how"] == "Automatic retry" and h["user"] == "meena@example.com" and not task("SINV-5"), h); api.save_settings({"auto_retry": 1})
+
+# --- cancel and delete
+frappe.get_doc("Sales Invoice", "SINV-5").cancel(); sim.flush(); ok("cancelled in Tally too", V("SINV-5")["cancelled"] and history("SINV-5")[-1]["action"] == "cancelled")
+fails("delete asks first", lambda: sim.erase("Sales Invoice", "SINV-4"), "Menu > Delete"); ok("nothing deleted", "SINV-4" in DB["Sales Invoice"] and V("SINV-4"))
+frappe.get_doc("Sales Invoice", "SINV-4").cancel(); sim.flush(); live_sync.choose_tally_action("SINV-4", "delete"); sim.erase("Sales Invoice", "SINV-4"); sim.flush()
+ok("deleted in both", "SINV-4" not in DB["Sales Invoice"] and not V("SINV-4") and history("SINV-4")[-1]["action"] == "deleted" and not live_sync._synced_before("SINV-4"), history("SINV-4")[-1:])
+frappe.get_doc("Sales Invoice", "SINV-4B").cancel(); sim.flush(); TALLY.mode = "ignore"; live_sync.choose_tally_action("SINV-4B", "delete"); fails("Tally refuses", lambda: sim.erase("Sales Invoice", "SINV-4B"), "not</b> deleted"); TALLY.mode = "ok"; sim.flush()
+ok("refused delete changes nothing, but is in the history", "SINV-4B" in DB["Sales Invoice"] and live_sync._synced_before("SINV-4B") and history("SINV-4B")[-1]["action"] == "failed", history("SINV-4B")[-1:])
+
+# --- voucher deleted in Tally by hand
+fails("still there: refused", lambda: api.allow_resync("SINV-1"), "still in Tally")
+B["vouchers"].pop(next(k for k in B["vouchers"] if k.endswith("-SINV-1"))); rec = dashboard.get_data("reconcile", CO, "2026-12-22", "2026-12-22")
+row = lambda n: next((x for x in rec["rows"] if x["name"] == n), {}); ok("reconciliation: missing", rec["ok"] and row("SINV-1")["status"] == "Missing in Tally" and row("SINV-1")["sent"] == 3953 and row("SINV-1")["sent_by"], row("SINV-1"))
+ok("reconciliation: match and cancelled", row("SINV-4C")["status"] == "Match" and row("CN-1")["status"] == "Match" and row("CN-1")["type"] == "Credit Note" and row("SINV-5")["status"] == "Cancelled in both", (row("SINV-4C"), row("SINV-5")))
+api.allow_resync("SINV-1"); r = push("SINV-1"); ok("allowed again", r["ok"] and V("SINV-1"), r)
+
+# --- paused: nothing goes, nothing is lost
+api.save_settings({"enabled": 0}); n = len(TALLY.requests); frappe.get_doc("Customer", "Kavi & Sons").save(); frappe.get_doc("Sales Invoice", "SINV-4C").cancel(); sim.flush()
+ok("paused sends nothing", len(TALLY.requests) == n and task("Kavi & Sons")["state"] == "waiting" and task("SINV-4C")["state"] == "waiting", (task("Kavi & Sons"), task("SINV-4C")))
+fails("paused: no delete of a sent invoice", lambda: sim.erase("Sales Invoice", "SINV-1"), "paused"); engine.retry_failed(); ok("schedule sleeps", len(TALLY.requests) == n)
+api.save_settings({"enabled": 1}); engine.retry_failed(); ok("caught up", not task("Kavi & Sons") and V("SINV-4C")["cancelled"] and not task("SINV-4C"), (task("Kavi & Sons"), task("SINV-4C")))
+
+# --- dashboard: who sees what
+d = dashboard.get_data("history", from_date="2026-01-01", to_date="2026-12-31", document_type="Credit Note"); ok("history by type", {r["doctype"] for r in d["rows"]} == {"Credit Note"} and d["types"]["Credit Note"]["documents"] == 1 and d["types"]["Sales Invoice"]["documents"] > 3, d["types"])
+ok("page address of the web page still works", {"counts", "rows", "total"} <= set(dashboard.get_data("history", from_date="2026-01-01", to_date="2026-12-31")))
+c = dashboard.get_data("companies"); ok("companies", [(x["erpnext"], x["state"]) for x in c["linked"]] == [([CO], "open")] and c["other_open"] == ["Testing Company"], c)
+frappe.session.user = "accounts@example.com"; ok("accounts user sees the dashboard", api.start()["manager"] is False and dashboard.get_data("attention") and dashboard.get_data("companies")["linked"])
+for name, call in (("setup", api.bootstrap), ("settings", lambda: api.save_settings({"enabled": 0})), ("details", lambda: api.activity_detail("x")), ("resync", lambda: api.allow_resync("SINV-1")), ("force", lambda: api.retry("x", 1)), ("connection", api.test_connection)): fails(f"accounts user: no {name}", call, "not permitted")
+sim.COMPANIES["accounts@example.com"] = ["Testing Company"]; d = dashboard.get_data("history", from_date="2026-01-01", to_date="2026-12-31"); ok("only own companies", not d["rows"] and not dashboard.get_data("companies")["linked"] and not any(r["doctype"] == "Sales Invoice" for r in dashboard.get_data("attention")["rows"]), d["rows"][:2])
+fails("other company refused", lambda: dashboard.get_data("reconcile", CO, "2026-12-22", "2026-12-22"), "no access"); sim.COMPANIES.clear()
+frappe.session.user = "clerk@example.com"; fails("others see nothing", api.start, "not permitted"); fails("nor the data", lambda: dashboard.get_data("companies"), "not permitted"); frappe.session.user = "Administrator"
+
+# --- every other voucher type
+for k in ("supplier", "purchase_invoice", "purchase_return", "receipt", "payment", "contra", "journal", "stock_entry", "delivery_note", "purchase_receipt", "sales_order", "purchase_order", "warehouse", "uom", "item_group", "cost_center"): on(k)
+api.save_settings(ledger_map={f"Cost of Goods Sold - {AB}": "Purchase Accounts"})
+def sent(name, vt):
+    sim.flush(); l = last(name); v = next((x["el"] for k, x in B["vouchers"].items() if k.endswith("-" + name)), None)
+    ok(f"{vt} {name}", l.get("status") == "Success" and v is not None and v.findtext("VOUCHERTYPENAME") == vt, l.get("message")); return v
+invoice("PINV-1", dt="Purchase Invoice", party="Glass House", bill_no="GH/9", bill_date="2026-12-20"); v = sent("PINV-1", "Purchase")
+if v is not None: ok("supplier bill number", v.findtext("REFERENCE") == "GH/9" and v.findtext("REFERENCEDATE") == "20261220" and "purchase accounts" == next(v.iter("ACCOUNTINGALLOCATIONS.LIST")).findtext("LEDGERNAME").lower())
+invoice("PRET-1", dt="Purchase Invoice", party="Glass House", sign=-1, return_against="PINV-1"); sent("PRET-1", "Debit Note")
+invoice("DN-1", dt="Delivery Note", **KS); sent("DN-1", "Delivery Note")
+invoice("PR-1", dt="Purchase Receipt", party="Glass House"); sent("PR-1", "Receipt Note")
+invoice("SO-1", dt="Sales Order", **KS); sent("SO-1", "Sales Order")
+invoice("PO-1", dt="Purchase Order", party="Glass House"); v = sent("PO-1", "Purchase Order")
+if v is not None: ok("order due date", v.findtext(".//ORDERDUEDATE") == "20261230")
+def pay(name, kind, frm, to, alloc, unalloc, bank, ded=0, party=("Customer", "Kavi & Sons"), ref="SINV-1"):
+    new("Payment Entry", name=name, company=CO, posting_date="2026-12-22", payment_type=kind, party_type=party[0], party=party[1], paid_from=f"{frm} - {AB}", paid_to=f"{to} - {AB}",
+        base_paid_amount=bank, base_received_amount=bank, base_total_allocated_amount=alloc, unallocated_amount=unalloc, source_exchange_rate=1, target_exchange_rate=1,
+        references=[dict(reference_doctype="Sales Invoice", reference_name=ref, allocated_amount=alloc)] if alloc else [], deductions=[dict(account=f"Bank Charges - {AB}", amount=ded)] if ded else []).insert().submit()
+pay("PAY-1", "Receive", "Cash", "HDFC Bank", 3953, 47, 3990, 10); v = sent("PAY-1", "Receipt")
+if v is not None:
+    x = {e.findtext("LEDGERNAME"): e.findtext("AMOUNT") for e in v.iter("ALLLEDGERENTRIES.LIST")}
+    ok("receipt with charges and advance", x == {"Kavi & Sons": "4000.00", "HDFC Bank": "-3990.00", "Bank Charges": "-10.00"}, x)
+pay("PAY-2", "Pay", "HDFC Bank", "Cash", 1000, 0, 1005, 5, ("Supplier", "Glass House"), "PINV-1"); sent("PAY-2", "Payment")
+pay("PAY-3", "Internal Transfer", "HDFC Bank", "Cash", 0, 0, 2500, party=("", "")); sent("PAY-3", "Contra")
+new("Journal Entry", name="JV-1", company=CO, posting_date="2026-12-22", user_remark="Charges", accounts=[dict(account=f"Bank Charges - {AB}", debit=100), dict(account=f"HDFC Bank - {AB}", credit=60), dict(account="x", party_type="Customer", party="Kavi & Sons", credit=40)]).insert().submit()
+v = sent("JV-1", "Journal")
+new("Stock Entry", name="STE-1", company=CO, posting_date="2026-12-22", items=[dict(item_code="SL001", transfer_qty=2, stock_uom="Nos", basic_amount=900, s_warehouse=f"Stores - {AB}", t_warehouse=f"Finished Goods - {AB}")]).insert().submit(); sent("STE-1", "Stock Journal")
+new("Warehouse", name=f"Yard - {AB}", company=CO, warehouse_name="Yard").insert(); sim.flush(); ok("warehouse to godown", "yard" in B["Godown"], last(f"Yard - {AB}"))
+on("journal", cancel_in_tally=1); frappe.get_doc("Journal Entry", "JV-1").cancel(); sim.flush(); ok("cancel follows", last("JV-1")["status"] == "Cancelled", last("JV-1"))
+
+# --- a DocType the user made
+ok("custom doctype listed, core ones not", any(x["name"] == "Site Expense" for x in api.doctypes()) and not any(x["name"] in ("DocType", "Error Log", "Tally Mapping") for x in api.doctypes()))
+g = api.doctype_fields("Site Expense"); paths = [f["path"] for x in g for f in x["fields"]]
+ok("its fields and table fields, no passwords", {"site_name", "lines.account", "lines.debit"} <= set(paths) and "wifi_password" not in paths, paths)
+a = api.auto_map("Site Expense", "journal"); got = {r["target_field"]: r["source"] for r in a["fields_map"]}
+ok("automatic mapping by name", got.get("lines.ledger") == "lines.account" and got.get("lines.debit") == "lines.debit" and got.get("main.number") == "name", got)
+ok("date matched by its label", got.get("main.date") == "expense_date", got); a["enabled"] = 1
+saved = api.save_mapping(json.dumps(a))
+new("Site Expense", name="EXP-1", company=CO, expense_date="2026-12-22", site_name="Avinashi Road", remarks="Labour", lines=[dict(account=f"Site Expenses - {AB}", debit=700), dict(account=f"Cash - {AB}", credit=700)]).insert().submit(); sim.flush()
+ok("missing ledger is named", "Site Expenses" in last("EXP-1")["message"], last("EXP-1"))
+n = len(TALLY.requests); p = api.preview(json.dumps(saved), "EXP-1")
+ok("preview sends nothing", p["ok"] and p["values"]["lines"][0]["debit"] == 700 and len(TALLY.requests) == n, p)
+api.save_settings(ledger_map={f"Site Expenses - {AB}": "Bank Charges"}); engine.retry_failed()
+ok("custom doctype in Tally", last("EXP-1")["status"] == "Success", last("EXP-1"))
+fails("cannot delete with history", lambda: api.delete_mapping(saved["name"]), "Switch it off")
+l = api.ledgers(CO, 1); row = {r["account"]: r for r in l["rows"]}
+ok("ledger check", row[f"HDFC Bank - {AB}"]["found"] and row[f"Site Expenses - {AB}"]["ledger"] == "Bank Charges" and row[f"Input CGST - {AB}"]["found"], l)
+
+# --- mistakes in the mapping are refused
+fails("unknown field", lambda: api.save_mapping({**a, "fields_map": [{"target_field": "main.date", "source_type": "Field", "source": "nope"}]}), "no field")
+fails("password field", lambda: api.save_mapping({**a, "fields_map": [{"target_field": "main.date", "source_type": "Field", "source": "wifi_password"}]}), "no field")
+fails("missing required", lambda: api.save_mapping({**a, "fields_map": a["fields_map"][:1]}), "Map these Tally fields")
+fails("drafts never sent", lambda: api.save_mapping({**a, "send_on": "Save"}), "on submit")
+frappe.session.user = "clerk@example.com"
+fails("clerk cannot configure", api.bootstrap, "not permitted")
+frappe.session.user = "Administrator"
+boot = sim.AttrDict(); api.boot(boot); ok("button list", "Site Expense" in boot.tally_sync["doctypes"] and boot.tally_sync["invoices"] == 1)
+h = history("PINV-1")[-1]; ok("mapped documents are in the history too", (h["action"], h["document_type"], h["party"], h["amount"] > 0) == ("created", "Purchase Invoice", "Glass House", True), h)
+n = len(TALLY.requests); invoice("PO-SAME", dt="Purchase Order", party="Glass House"); sim.flush(); ok("missing master from the built-in sync", last("PO-SAME")["status"] == "Success")
+TALLY.mode = "lose_reply"; invoice("PINV-L", dt="Purchase Invoice", party="Glass House"); sim.flush(); TALLY.mode = "ok"; ok("mapped: lost reply asks to check", last("PINV-L")["status"] == "Check Tally" and task("PINV-L")["action"] == "force", task("PINV-L"))
+engine.retry_failed(); ok("no automatic retry", last("PINV-L")["status"] == "Check Tally"); n = len(B["vouchers"]); r = api.retry(last("PINV-L")["name"], force=1); ok("forced resend cannot duplicate", r["status"] == "Success" and len(B["vouchers"]) == n, r)
+
+# --- 300 random invoices must balance in Tally
+random.seed(4); before = bad
+for k in range(300):
+    lines = [(random.choice(("SL001", "SLM001")), random.randint(1, 40), round(random.uniform(1, 9000), 2), "Nos") for _ in range(random.randint(1, 6))]
+    s = random.choice((1, 1, -1)); name = f"R-{k}"; buy = k % 2
+    if buy:  # through the mapper
+        invoice(name, dt="Purchase Invoice", party="Glass House", lines=lines, sign=s, discount=random.choice((0, 0, round(random.uniform(0.01, 0.9), 2))), return_against="PINV-1" if s < 0 else None); sim.flush()
+        good_one = last(name).get("status") == "Success"; v = next((x["el"] for q, x in B["vouchers"].items() if q.endswith("-" + name)), None)
+    else:  # through the popup
+        invoice(name, lines=lines, sign=s, return_against="SINV-1" if s < 0 else None, **KS); r = push(name); good_one, v = r["ok"], (V(name) or {}).get("el")
+    ok(f"random {name} in Tally with a full rupee", good_one and v is not None and next(v.iter("LEDGERENTRIES.LIST")).findtext("AMOUNT").endswith(".00"), last(name).get("message") if buy else r)
+engine.clear_old_logs()
+ok("no unexpected errors", not sim.ERRORS, [e[1][-600:] for e in sim.ERRORS][:2])
+print(f"{good} passed, {bad} failed")
+sys.exit(bool(bad))

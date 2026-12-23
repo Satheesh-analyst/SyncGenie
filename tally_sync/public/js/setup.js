@@ -1,0 +1,438 @@
+/* Tally Sync: the setup screens (first setup, documents, companies, ledgers, settings, field mapper). Managers only. */
+(() => {
+  "use strict";
+  const { $, $$, esc, api, toast, ask } = new Proxy({}, { get: (_, key) => (...args) => window.Tally[key](...args) }); // dashboard.js is loaded after this file
+
+  let D = null;           // setup data
+  let M = null;           // mapping being edited
+  let dirty = false;
+  const act = {}, change = {};
+  const cat = k => D.catalogue.find(t => t.key === k);
+  const sw = (a, on, label, extra = "") => `<input type="checkbox" role="switch" class="sw" data-ch="${a}" ${on ? "checked" : ""} aria-label="${esc(label)}" ${extra}>`;
+  const SEND = { Save: "On save", Submit: "On submit", Manual: "Button only" };
+  const BUILT_IN = [
+    ["sync_customers", "Customers", "Ledger with all addresses, phone numbers, bank accounts and GST details", "On save", '<circle cx="12" cy="8" r="3.600"/><path d="M4.800 20c.6-4 3.400-6 7.200-6s6.600 2 7.200 6"/>'],
+    ["sync_items", "Items", "Stock item with its unit, stock group and HSN code", "On save", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>'],
+    ["sync_invoices", "Sales invoices and credit notes", "With the figures confirmed in the Sync popup. Cancelled or deleted in ERPNext: done in Tally too", "Sync button", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>']];
+
+  /* ---------------------------------------------------------------- frame */
+  const page = (id, html) => { document.body.classList.remove("wizard"); $("#setup").innerHTML = `<div class="show">${html}</div>`; };
+  const head = (t, p, right = "") => `<div class="title"><div><h2>${t}</h2><p>${p}</p></div><div class="row">${right}</div></div>`;
+  const reload = async () => { D = await api("bootstrap"); };
+  const SCREENS = { documents: arg => arg ? editor(arg) : documents(), links: () => companies(), ledgers: () => ledgers(), settings: () => settings() };
+
+  let skip = false;
+  window.TallySetup = {
+    has: tab => Object.hasOwn(SCREENS, tab),
+    async open(tab, arg) {
+      M = null; dirty = false;
+      if (!$("#setup").children.length) page(tab, '<div class="notice"><div class="bone"></div><div class="bone"></div><div class="bone"></div></div>');
+      try { if (!D) await reload(); await SCREENS[tab](arg); } catch (e) { page(tab, `<div class="note bad">${esc(e.message)}</div>`); }
+    },
+    leave() { M = null; dirty = false; $("#setup").innerHTML = ""; },
+    may_leave(event) {
+      if (skip) { skip = false; return false; }
+      if (!dirty) return true;
+      const to = location.hash; skip = true; location.hash = new URL(event.oldURL).hash;
+      ask("Leave without saving?", "Your changes on this page are not saved yet.", "Leave", true).then(yes => { if (yes) { dirty = false; location.hash = to; } });
+      return false;
+    },
+    async wizard() {
+      window.Tally.mark("setup");
+      try { await reload(); wizard(); } catch (e) { page("", `<div class="note bad">${esc(e.message)}</div>`); }
+    },
+  };
+  window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
+
+  /* ---------------------------------------------------------------- setup */
+  let W = { step: 1 };
+  function wizard() {
+    const s = W.step, linked = D.companies.filter(c => c.tally_company);
+    const bodies = {
+      1: () => `<h2>Connect to Tally</h2><p class="muted">Open TallyPrime with its server on, then enter the address of that computer.</p>
+        <div class="card pad"><label class="f"><span>Tally address</span><input type="text" id="w-url" value="${esc(D.settings.tally_url || "http://")}" placeholder="http://100.64.0.5:9000"><small>In TallyPrime: F1 > Settings > Connectivity. The port is 9000 unless you changed it.</small></label></div>
+        ${W.error ? `<div class="note bad" style="margin:16px 0 0">${esc(W.error)}</div>` : ""}
+        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wConnect">Connect</button></div>`,
+      2: () => `<h2>Link your companies</h2><p class="muted">Each ERPNext company goes only to the Tally company you name here. Leave the year out, so next year's books are found too.</p>
+        <div class="card">${companyRows()}</div>
+        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wCompanies">Continue</button><button class="btn" data-act="wBack">Back</button></div>`,
+      3: () => `<h2>Choose what to send</h2><p class="muted">You can change this at any time, and add purchases, payments and more later.</p>
+        <div class="card">${builtIn()}</div>${linked.length > 1 ? `<div class="card pad">${customerRule()}</div>` : ""}
+        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wFinish">Start syncing</button><button class="btn" data-act="wBack">Back</button></div>` };
+    page("", `<div class="wiz"><ol class="steps">${["Connect", "Companies", "What to send"].map((t, n) => `<li class="${n < s ? "on" : ""}" ${n + 1 === s ? 'aria-current="step"' : ""}>${n + 1}. ${t}</li>`).join("")}</ol>${bodies[s]()}</div>`);
+    document.body.classList.add("wizard");
+  }
+  act.wBack = () => { W.step--; wizard(); };
+  act.wConnect = async () => {
+    const url = $("#w-url").value.trim();
+    W.error = "";
+    await api("save_settings", { values: { tally_url: url } });
+    D.settings.tally_url = url;
+    if (await checkTally()) W.step = 2; else W.error = T.message;
+    wizard();
+  };
+  act.wCompanies = async () => {
+    if (!D.companies.some(c => c.enabled && c.tally_company.trim())) return toast("Link at least one company to go on.", true);
+    await saveCompanies(); W.step = 3; wizard();
+  };
+  act.wFinish = async () => { await api("save_settings", { values: { ...pickSettings(), enabled: 1 } }); dirty = false; W = { step: 1 }; history.replaceState(null, "", "#overview"); await window.Tally.restart(); toast("Tally Sync is ready"); };
+
+  /* ---------------------------------------------------------------- connection */
+  let T = null;           // last connection check
+  async function checkTally() {
+    T = await api("test_connection");
+    if (T.ok) for (const c of D.companies) if (!c.tally_company && T.suggestions[c.company]) Object.assign(c, { tally_company: T.suggestions[c.company], enabled: 1 });
+    return T.ok;
+  }
+  const icon = path => `<span class="icon"><svg viewBox="0 0 24 24">${path}</svg></span>`;
+  const builtIn = () => BUILT_IN.map(([key, title, text, on, path]) => `<div class="li">${icon(path)}<div class="grow"><div class="t">${title}</div><div class="small">${text}</div></div><span class="tag">${on}</span>${sw("core", D.settings[key], `Send ${title}`, `data-key="${key}"`)}</div>`).join("");
+  const customerRule = () => `<label class="f"><span>A new customer goes to</span><select data-ch="coreRule">${["All linked companies", "The company of the customer's Lead"].map(o => `<option ${D.settings.customer_companies === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>
+    <small>With "Lead", a customer without a Lead is made in Tally when its first invoice is sent.</small></label>`;
+  const pickSettings = () => Object.fromEntries(["sync_customers", "sync_items", "sync_invoices", "customer_companies"].map(k => [k, D.settings[k]]));
+  const inWizard = () => document.body.classList.contains("wizard");
+  change.core = async el => {
+    D.settings[el.dataset.key] = el.checked ? 1 : 0;
+    if (inWizard()) return;
+    try { await api("save_settings", { values: { [el.dataset.key]: el.checked ? 1 : 0 } }); toast(el.checked ? "Switched on" : "Switched off"); } catch (e) { el.checked = !el.checked; throw e; }
+  };
+  change.coreRule = async el => { D.settings.customer_companies = el.value; if (!inWizard()) { await api("save_settings", { values: { customer_companies: el.value } }); toast("Saved"); } };
+  const mapRow = m => `<div class="li"><div class="grow"><a class="t" href="#documents/${encodeURIComponent(m.name)}">${esc(m.title)}</a>
+      <div class="muted small">${esc(m.document_type)} to ${esc(m.target_label)}</div></div>
+      ${m.tested ? "" : '<span class="tag warn" title="Tried with a simulated Tally only. Test it on a sample company first.">Beta</span>'}
+      <span class="muted small">${SEND[m.send_on]}</span>
+      <a class="btn" href="#documents/${encodeURIComponent(m.name)}">Edit</a>${sw("toggle", m.enabled, `Sync ${m.title}`, `data-name="${esc(m.name)}"`)}</div>`;
+  act.check = async () => {
+    const ok = await checkTally(), el = $("#conn");
+    if (el) el.innerHTML = `<div class="note ${ok ? "ok" : "bad"}">${ok ? `Connected. Open in Tally: ${esc(T.open.join(", ") || "no company")}` : esc(T.message)}</div>`;
+  };
+  change.toggle = async el => {
+    try { D.mappings = await api("toggle_mapping", { name: el.dataset.name, enabled: el.checked ? 1 : 0 }); toast(el.checked ? "Switched on" : "Switched off"); }
+    catch (e) { el.checked = !el.checked; throw e; }
+  };
+
+  /* ---------------------------------------------------------------- document types */
+  async function documents() {
+    await reload();
+    const groups = ["Accounting", "Stock", "Orders"], more = D.templates.some(t => !D.mappings.some(m => m.template === t.key));
+    page("documents", head("Documents", "Choose what goes to Tally.", `<a class="btn" href="#documents/new">New mapping</a>`) +
+      `<section class="card"><header><h2>Built in</h2><span class="muted small">Ready to use, nothing to map</span></header>${builtIn()}<div class="pad" style="border-top:1px solid var(--line)">${customerRule()}</div></section>
+      <section class="card"><header><h2>More documents</h2><span class="muted small">Beta: try each one on a sample company first</span></header>
+        ${D.mappings.length ? "" : '<div class="empty_card">Purchases, payments, journals, stock and your own document types can go to Tally too.</div>'}
+        ${groups.map(g => { const r = D.mappings.filter(m => m.group === g); return r.length ? `<div class="grp" style="padding:16px 18px 4px">${g}</div>${r.map(mapRow).join("")}` : ""; }).join("")}
+        ${more ? `<div class="foot"><button class="btn" data-act="addReady">Add ready-made mappings</button></div>` : ""}</section>`);
+  }
+  act.addReady = async () => { const r = await api("quick_setup"); toast(`Added: ${r.made.join(", ")}`); await documents(); };
+
+  let P = null;           // new mapping: chosen doctype and target
+  async function chooser() {
+    P = { all: await api("doctypes"), dt: "", target: "", q: "" };
+    page("documents", head("New mapping", "Pick an ERPNext document and what it becomes in Tally.") + `<div class="pick">
+      <section class="card"><header><h2>ERPNext document</h2></header><div style="padding:12px 12px 4px"><input type="search" id="p-q" placeholder="Search ${P.all.length} document types" aria-label="Search document types"></div><div class="list" id="p-dt"></div></section>
+      <section class="card"><header><h2>Tally record</h2></header><div class="list" id="p-tg"></div></section></div>
+      <div class="savebar"><span class="grow muted" id="p-sum"></span><a class="btn" href="#documents">Cancel</a><button class="btn pri" data-act="pickGo" id="p-go">Map fields</button></div>`);
+    $("#p-q").oninput = e => { P.q = e.target.value.toLowerCase(); drawPick(); };
+    drawPick(); $("#p-q").focus();
+  }
+  function drawPick() {
+    const rows = P.all.filter(d => d.name.toLowerCase().includes(P.q));
+    $("#p-dt").innerHTML = rows.slice(0, 200).map(d => `<button class="opt ${P.dt === d.name ? "on" : ""}" data-act="pickDt" data-name="${esc(d.name)}"><span>${esc(d.name)}</span><span class="tag">${d.custom ? "Custom" : esc(d.module)}</span></button>`).join("") || '<div class="empty_card">No document type matches.</div>';
+    $("#p-tg").innerHTML = ["Accounting", "Stock", "Orders"].map(g => `<div class="grp">${g}</div>` + D.catalogue.filter(t => t.group === g).map(t => `<button class="opt ${P.target === t.key ? "on" : ""}" data-act="pickTg" data-name="${t.key}"><span>${esc(t.label)}</span>${t.tested ? "" : '<span class="tag">Beta</span>'}</button>`).join("")).join("");
+    $("#p-sum").textContent = P.dt && P.target ? `${P.dt} to ${cat(P.target).label}` : "";
+    $("#p-go").disabled = !(P.dt && P.target);
+  }
+  act.pickDt = el => { P.dt = el.dataset.name; const t = D.templates.find(x => x.document_type === P.dt); if (t) P.target = t.target; drawPick(); };
+  act.pickTg = el => { P.target = el.dataset.name; drawPick(); };
+  act.pickGo = async () => { M = await api("auto_map", { doctype: P.dt, target: P.target }); await openEditor(true); toast(M.fields_map.length ? `${M.fields_map.length} fields mapped for you. Check them, then save.` : "No matching fields found. Drag them across."); };
+
+  /* ---------------------------------------------------------------- drag-and-drop mapper */
+  let F, opened, sel, shown;     // field groups, expanded links {path: fields}, field picked by click
+  async function editor(name) {
+    if (name === "new") return chooser();
+    M = await api("get_mapping", { name });
+    await openEditor(false);
+  }
+  async function openEditor(isNew) {
+    F = await api("doctype_fields", { doctype: M.document_type }); opened = {}; shown = new Set([""]); sel = null; dirty = !!isNew;
+    M.map = Object.fromEntries(M.fields_map.map(r => [r.target_field, r]));
+    M.cond = JSON.parse(M.conditions || "[]");
+    await loadUsedLinks();
+    const t = cat(M.target);
+    page("documents", head(`<span>${esc(M.document_type)}</span> <span class="muted" style="font-weight:400">to</span> ${esc(t.label)}`, "Drag a field onto a Tally field, or click one and then the other.",
+      `${t.tested ? "" : '<span class="tag warn">Beta: try it on a sample company first</span>'}<button class="btn" data-act="autoFill">Map automatically</button><button class="btn" data-act="preview">Preview</button>`) +
+      `<div class="mapper"><section class="card src" aria-label="ERPNext fields"><div style="padding:12px 12px 6px"><input type="search" id="q" placeholder="Search fields" aria-label="Search fields"></div><div class="list" id="src"></div></section>
+       <div id="dst"></div></div>
+       <div class="savebar"><span class="grow small muted" id="state"></span>${M.name ? '<button class="btn danger" data-act="del">Delete</button>' : ""}<label class="row"><span>Sync</span>${sw("mEnabled", M.enabled, "Sync this document type")}</label><button class="btn pri" data-act="save">Save</button></div>`);
+    $("#q").oninput = drawSrc;
+    drawSrc(); drawDst();
+  }
+  const allFields = () => [...F.flatMap(g => g.fields.map(f => ({ ...f, group: g }))), ...Object.values(opened).flatMap(o => o.fields.map(f => ({ ...f, group: o.group, via: o.label })))];
+  function labelOf(path) {
+    const f = allFields().find(x => x.path === path);
+    if (f) return (f.group.table ? f.group.label + ": " : "") + (f.via ? f.via + " > " : "") + f.label;
+    return path;
+  }
+  const tableOf = path => (F.find(g => g.table && path.startsWith(g.table + ".")) || { table: "" }).table;
+
+  function drawSrc() {
+    const q = $("#q").value.trim().toLowerCase(), used = new Set(Object.values(M.map).map(r => r.source));
+    const hit = f => !q || f.label.toLowerCase().includes(q) || f.path.toLowerCase().includes(q);
+    const chip = f => {
+      const o = opened[f.path], kids = o && o.open ? o.fields.filter(x => x.path !== f.path + ".name").map(chip).join("") : "";
+      if (!hit(f) && !kids) return "";
+      const main = f.only_open ? `<button class="chip" style="cursor:pointer" data-act="openLink" data-path="${esc(f.path)}"><span class="n">${esc(f.label)}</span></button>` :
+        `<button class="chip ${sel === f.path ? "sel" : ""} ${used.has(f.path) ? "used" : ""}" data-act="pickField" data-path="${esc(f.path)}" title="${esc(f.path)}" aria-pressed="${sel === f.path}"><span class="grip" aria-hidden="true">⠿</span><span class="n">${esc(f.label)}</span><small>${used.has(f.path) ? "Used" : esc(f.type)}</small></button>`;
+      return f.link ? `<div class="exp">${main}<button class="open" data-act="openLink" data-path="${esc(f.path)}" aria-expanded="${!!(o && o.open)}" aria-label="Fields of ${esc(f.label)}" title="Fields of ${esc(f.link)}">${o && o.open ? "−" : "+"}</button></div>${kids ? `<div class="kids">${kids}</div>` : ""}` : main;
+    };
+    for (const p of used) if (p) shown.add(tableOf(p));
+    const groups = [...F].sort((a, b) => (b.table === "") - (a.table === "") || shown.has(b.table) - shown.has(a.table));
+    $("#src").innerHTML = groups.map(g => {
+      const h = g.fields.map(chip).join(""), open = q || shown.has(g.table);
+      return h ? `<button class="grp" data-act="showTable" data-table="${esc(g.table)}" aria-expanded="${!!open}">${open ? "▾" : "▸"} ${esc(g.label)}${g.table ? ' <span class="muted" style="font-weight:400">lines</span>' : ""}</button>${open ? h : ""}` : "";
+    }).join("") || '<div class="empty_card">No field matches.</div>';
+  }
+  act.showTable = el => { const t = el.dataset.table; shown.has(t) ? shown.delete(t) : shown.add(t); drawSrc(); };
+  act.openLink = async el => {
+    const path = el.dataset.path, f = allFields().find(x => x.path === path);
+    if (opened[path]) opened[path].open = !opened[path].open;
+    else await loadLink(f, true);
+    drawSrc(); drawDst();
+  };
+  async function loadLink(f, open) {
+    const g = await api("doctype_fields", { doctype: f.link, prefix: f.path + "." });
+    opened[f.path] = { open, label: f.label, group: f.group, fields: g[0].fields };
+  }
+  async function loadUsedLinks() { // so mapped linked fields show their names
+    for (const r of Object.values(M.map)) {
+      const parts = (r.source || "").split(".");
+      for (let n = 1; n < parts.length; n++) {
+        const path = parts.slice(0, n).join("."), f = allFields().find(x => x.path === path);
+        if (f && f.link && !opened[path]) await loadLink(f, false);
+      }
+    }
+  }
+
+  function drawDst() {
+    const t = cat(M.target), sub = F.length;
+    const opt = (k, v, l) => `<option value="${v}" ${M[k] === v ? "selected" : ""}>${l}</option>`;
+    const slot = (s, f) => {
+      const key = `${s.key}.${f.key}`, r = M.map[key];
+      const can = sel && !fits(sel, s);
+      const inner = !r ? `<button class="drop ${can ? "can" : ""}" data-act="place" data-key="${key}"><span class="v">${can ? "Place here" : esc(f.hint || "Drop a field")}</span></button><button class="btn link small" data-act="fixed" data-key="${key}">Fixed value</button>` :
+        `<div class="drop full ${can ? "can" : ""}" data-act="place" data-key="${key}">${r.source_type === "Fixed" ? `<span class="tag">Fixed</span><input type="text" data-ch="fixedVal" data-key="${key}" value="${esc(r.fixed_value)}" aria-label="Fixed value for ${esc(f.label)}">` :
+          `<span class="v" title="${esc(r.source)}">${esc(labelOf(r.source))}</span><select data-ch="transform" data-key="${key}" aria-label="Change ${esc(f.label)}">${["", "Absolute", "Negative", "Uppercase", "Plain text"].map(x => `<option value="${x}" ${(r.transform || "") === x ? "selected" : ""}>${x || "As is"}</option>`).join("")}</select>`}
+          <button class="ico" data-act="clear" data-key="${key}" aria-label="Remove ${esc(f.label)}">✕</button></div>`;
+      return `<div class="slot"><div class="lab">${esc(f.label)}${f.required ? ' <span class="req" title="Tally needs this">*</span>' : ""}</div><div class="row" style="flex-wrap:nowrap">${inner}</div></div>`;
+    };
+    $("#dst").innerHTML = t.sections.map(s => `<section class="card" data-sec="${s.key}"><header><h2>${esc(s.label)}</h2>${s.table ? '<span class="muted small">One for each row of a table</span>' : ""}</header><div style="padding:8px 0">${s.fields.map(f => slot(s, f)).join("")}</div></section>`).join("") + `
+      <section class="card"><header><h2>When and how</h2></header><div class="pad grid2">
+        <label class="f"><span>Name</span><input type="text" data-ch="opt" data-key="title" value="${esc(M.title)}"></label>
+        <label class="f"><span>Send</span><select data-ch="opt" data-key="send_on">${opt("send_on", "Save", "When saved")}${opt("send_on", "Submit", "When submitted")}${opt("send_on", "Manual", "Only with the Send to Tally button")}</select></label>
+        <label class="f"><span>Company</span><select data-ch="opt" data-key="company_mode">${opt("company_mode", "From the document", "From the document")}${opt("company_mode", "All linked companies", "All linked companies")}</select></label></div>
+        ${[["update_existing", "Update it in Tally when it changes"], ["create_missing", "Create missing customers and items first"], ...(t.kind === "voucher" ? [["cancel_in_tally", "Cancel in Tally when cancelled in ERPNext"]] : [])].map(([k, l]) => `<div class="li"><span class="grow">${l}</span>${sw("flag", M[k], l, `data-key="${k}"`)}</div>`).join("")}</section>
+      <section class="card"><header><h2>Only send when</h2><button class="btn link" data-act="condAdd">Add condition</button></header>${M.cond.map((c, i) => `<div class="li" style="flex-wrap:wrap">
+        <select style="flex:2 1 150px;width:auto" data-ch="cond" data-i="${i}" data-key="field" aria-label="Field">${F[0].fields.filter(f => !f.only_open).map(f => `<option value="${esc(f.path)}" ${f.path === c.field ? "selected" : ""}>${esc(f.label)}</option>`).join("")}</select>
+        <select style="flex:1 1 110px;width:auto" data-ch="cond" data-i="${i}" data-key="op" aria-label="Test">${[["=", "is"], ["!=", "is not"], [">", "is more than"], ["<", "is less than"], ["set", "is filled in"], ["not set", "is empty"]].map(([v, l]) => `<option value="${esc(v)}" ${v === c.op ? "selected" : ""}>${l}</option>`).join("")}</select>
+        ${/set/.test(c.op) ? "" : `<input type="text" style="flex:1 1 110px;width:auto" data-ch="cond" data-i="${i}" data-key="value" value="${esc(c.value)}" aria-label="Value">`}<button class="ico" data-act="condDel" data-i="${i}" aria-label="Remove condition">✕</button></div>`).join("") || '<div class="li muted">Every document is sent.</div>'}</section>`;
+    drawState();
+  }
+  function missing() {
+    return cat(M.target).sections.flatMap(s => {
+      const used = s.fields.some(f => M.map[`${s.key}.${f.key}`]);
+      return s.table && !used ? [] : s.fields.filter(f => f.required && !M.map[`${s.key}.${f.key}`]).map(f => f.label);
+    });
+  }
+  function drawState() { const m = missing(); $("#state").textContent = m.length ? `Still needed: ${m.join(", ")}` : dirty ? "Changes not saved" : ""; }
+  const touch = () => { dirty = true; };
+
+  // Why a field cannot go into a section, or "" when it can
+  function fits(path, s) {
+    const table = tableOf(path);
+    if (!s.table) return table ? `${s.label} takes one value per document, so line fields do not fit.` : "";
+    if (!table) return `${s.label} needs a field from a table, such as the item lines.`;
+    const other = s.fields.map(f => M.map[`${s.key}.${f.key}`]).find(r => r && r.source_type !== "Fixed" && tableOf(r.source) !== table);
+    return other ? `${s.label} already uses another table. Remove those fields first.` : "";
+  }
+  function put(path, key) {
+    const s = cat(M.target).sections.find(x => x.key === key.split(".")[0]), why = fits(path, s);
+    if (why) return toast(why, true);
+    M.map[key] = { target_field: key, source_type: "Field", source: path, fixed_value: "", transform: "" };
+    sel = null; touch(); drawSrc(); drawDst();
+  }
+  act.pickField = el => { sel = sel === el.dataset.path ? null : el.dataset.path; drawSrc(); drawDst(); };
+  act.place = el => { if (sel) put(sel, el.dataset.key); };
+  act.fixed = el => { const k = el.dataset.key; M.map[k] = { target_field: k, source_type: "Fixed", source: "", fixed_value: "", transform: "" }; touch(); drawDst(); $(`input[data-key="${k}"]`).focus(); };
+  act.clear = el => { delete M.map[el.dataset.key]; touch(); drawSrc(); drawDst(); };
+  change.fixedVal = el => { M.map[el.dataset.key].fixed_value = el.value; touch(); drawState(); };
+  change.transform = el => { M.map[el.dataset.key].transform = el.value; touch(); drawState(); };
+  change.opt = el => { M[el.dataset.key] = el.value; touch(); drawState(); };
+  change.flag = el => { M[el.dataset.key] = el.checked ? 1 : 0; touch(); drawState(); };
+  change.mEnabled = el => { M.enabled = el.checked ? 1 : 0; touch(); drawState(); };
+  act.condAdd = () => { M.cond.push({ field: F[0].fields.find(f => !f.only_open).path, op: "=", value: "" }); touch(); drawDst(); };
+  act.condDel = el => { M.cond.splice(+el.dataset.i, 1); touch(); drawDst(); };
+  change.cond = el => { M.cond[+el.dataset.i][el.dataset.key] = el.value; touch(); el.dataset.key === "op" ? drawDst() : drawState(); };
+
+  // Pointer events rather than HTML drag and drop: the same code serves mouse, pen and touch in every browser.
+  let drag = null, swallow = false;
+  const slotAt = (x, y) => document.elementFromPoint(x, y)?.closest?.("#dst .drop");
+  function hover() {
+    const d = slotAt(drag.mx, drag.my);
+    $$(".drop.over").forEach(x => x !== d && x.classList.remove("over"));
+    d?.classList.add("over");
+  }
+  function autoScroll() { // near the top or bottom edge the page moves by itself
+    if (!drag) return;
+    const edge = drag.my < 70 ? drag.my - 70 : drag.my > innerHeight - 120 ? drag.my - innerHeight + 120 : 0;
+    if (edge) { scrollBy(0, edge / 5); hover(); }
+    requestAnimationFrame(autoScroll);
+  }
+  function endDrag(e) {
+    const d = drag; drag = null;
+    if (!d?.ghost) return;
+    swallow = true; setTimeout(() => { swallow = false; }); d.ghost.remove(); document.body.classList.remove("dragging");
+    const slot = e && slotAt(e.clientX, e.clientY);
+    if (slot) put(d.path, slot.dataset.key);
+    if (M && $("#dst")) { drawSrc(); drawDst(); }
+  }
+  document.addEventListener("pointerdown", e => {
+    swallow = false;
+    const c = e.target.closest?.(".chip[data-act=pickField]");
+    if (!c || e.button || (e.pointerType === "touch" && !e.target.closest(".grip"))) return;
+    drag = { path: c.dataset.path, chip: c, x: e.clientX, y: e.clientY, id: e.pointerId };
+  });
+  document.addEventListener("pointermove", e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag.mx = e.clientX; drag.my = e.clientY;
+    if (!drag.ghost) {
+      if (Math.hypot(drag.mx - drag.x, drag.my - drag.y) < 5) return;
+      drag.ghost = document.createElement("div");
+      drag.ghost.className = "ghost"; drag.ghost.textContent = $(".n", drag.chip).textContent;
+      document.body.append(drag.ghost); document.body.classList.add("dragging"); drag.chip.classList.add("drag");
+      for (const s of cat(M.target).sections) if (!fits(drag.path, s)) $$(`[data-sec="${s.key}"] .drop`).forEach(d => d.classList.add("can"));
+      autoScroll();
+    }
+    drag.ghost.style.transform = `translate(${drag.mx + 12}px,${drag.my + 8}px)`;
+    hover();
+  });
+  document.addEventListener("pointerup", e => { if (drag && e.pointerId === drag.id) endDrag(e); });
+  document.addEventListener("pointercancel", () => endDrag());
+  document.addEventListener("keydown", e => { if (e.key === "Escape") endDrag(); });
+
+  const payload = () => ({ ...Object.fromEntries(["name", "title", "enabled", "document_type", "target", "send_on", "update_existing", "create_missing", "cancel_in_tally", "company_mode", "template"].map(k => [k, M[k]])), conditions: M.cond, fields_map: Object.values(M.map) });
+  act.autoFill = async () => {
+    const a = await api("auto_map", { doctype: M.document_type, target: M.target });
+    let n = 0;
+    for (const r of a.fields_map) {
+      if (M.map[r.target_field]) continue;
+      if (r.source_type === "Field" && fits(r.source, cat(M.target).sections.find(s => s.key === r.target_field.split(".")[0]))) continue;
+      M.map[r.target_field] = r; n++;
+    }
+    if (n) touch();
+    drawSrc(); drawDst(); toast(n ? `${n} empty fields filled` : "Nothing more to fill");
+  };
+  act.save = async () => {
+    const isNew = !M.name, r = await api("save_mapping", { data: payload() });
+    dirty = false; toast("Saved"); await reload();
+    if (isNew) return location.hash = `#documents/${encodeURIComponent(r.name)}`;
+    M.enabled = r.enabled; drawState();
+  };
+  act.del = async () => { if (!await ask("Delete this mapping?", `"${M.title}" will be removed. Nothing changes in Tally.`, "Delete", true)) return; await api("delete_mapping", { name: M.name }); dirty = false; toast("Deleted"); location.hash = "#documents"; };
+
+  /* ---------------------------------------------------------------- preview */
+  act.preview = async () => {
+    const docs = await api("sample_docs", { doctype: M.document_type });
+    window.Tally.panel("Preview", `<p class="muted">See what one document becomes. Nothing is sent.</p>
+      <div class="row" style="margin:14px 0"><input type="text" class="grow" style="width:auto" id="pv" list="pvl" value="${esc(docs[0] || "")}" placeholder="${esc(M.document_type)} ID" aria-label="Document"><datalist id="pvl">${docs.map(d => `<option value="${esc(d)}">`).join("")}</datalist><button class="btn pri" data-act="pvGo">Show</button></div><div id="pvo"></div>`);
+    if (docs.length) await act.pvGo(); else $("#pvo").innerHTML = `<div class="empty_card">No ${esc(M.document_type)} to preview yet.</div>`;
+  };
+  act.pvGo = async () => {
+    const r = await api("preview", { data: payload(), docname: $("#pv").value.trim() }), t = cat(M.target);
+    const num = v => typeof v === "number" ? v.toLocaleString("en-IN", { maximumFractionDigits: 4 }) : v;
+    const v = r.values || {};
+    $("#pvo").innerHTML = (r.applies ? "" : '<div class="note">The conditions do not match this document, so it would not be sent.</div>') + (r.ok ? "" : `<div class="note bad">${esc(r.message)}</div>`) +
+      t.sections.map(s => {
+        if (s.table) {
+          const rows = v[s.key] || [], cols = s.fields.filter(f => rows.some(x => x[f.key] != null && x[f.key] !== ""));
+          return rows.length ? `<section class="card"><header><h2>${esc(s.label)}</h2></header><div class="scroll"><table><thead><tr>${cols.map(f => `<th>${esc(f.label)}</th>`).join("")}</tr></thead><tbody>${rows.map(x => `<tr>${cols.map(f => `<td>${esc(num(x[f.key]))}</td>`).join("")}</tr>`).join("")}</tbody></table></div></section>` : "";
+        }
+        const fs = s.fields.filter(f => v[f.key] != null);
+        return fs.length ? `<section class="card"><header><h2>${esc(s.label)}</h2></header><table>${fs.map(f => `<tr><td class="muted">${esc(f.label)}</td><td>${esc(num(v[f.key]))}</td></tr>`).join("")}</table></section>` : "";
+      }).join("") + (r.xml ? `<details style="margin-top:16px"><summary>XML for Tally</summary><pre>${window.Tally.pretty_xml(r.xml)}</pre></details>` : "");
+  };
+
+  /* ---------------------------------------------------------------- companies */
+  function companyRows() {
+    return D.companies.map((c, i) => `<div class="li" style="flex-wrap:wrap"><div style="flex:1 1 170px"><span class="t">${esc(c.company)}</span><div class="muted small">${esc(c.abbr)}</div></div>
+      <input type="text" style="flex:1 1 200px;width:auto" data-ch="coName" data-i="${i}" list="open" value="${esc(c.tally_company)}" placeholder="Start of the Tally company name" aria-label="Tally company for ${esc(c.company)}">${sw("coOn", c.enabled, `Link ${c.company}`, `data-i="${i}"`)}</div>`).join("") +
+      `<datalist id="open">${(T?.open || []).map(n => `<option value="${esc(n)}">`).join("")}</datalist>`;
+  }
+  change.coName = el => { const c = D.companies[el.dataset.i], had = c.tally_company; c.tally_company = el.value.trim(); if (!had && c.tally_company) { c.enabled = 1; $(`.sw[data-i="${el.dataset.i}"]`).checked = true; } dirty = !inWizard(); };
+  change.coOn = el => { D.companies[el.dataset.i].enabled = el.checked ? 1 : 0; dirty = !inWizard(); };
+  const saveCompanies = async () => { await api("save_settings", { companies: D.companies }); dirty = false; };
+  async function companies() {
+    await reload();
+    page("links", head("Link companies", "A company without a link is never sent. Leave the year out of the Tally name, so next year's books are found too.", `<button class="btn" data-act="coFind">Find in Tally</button>`) + `<div id="conn"></div><div class="card">${companyRows()}</div>
+      <div class="savebar"><span class="grow"></span><button class="btn pri" data-act="coSave">Save</button></div>`);
+  }
+  act.coFind = async () => { const before = JSON.stringify(D.companies); await act.check(); dirty = dirty || before !== JSON.stringify(D.companies); $("#setup .card").innerHTML = companyRows(); };
+  act.coSave = async () => { await saveCompanies(); toast("Saved"); if (!D.companies.some(c => c.enabled && c.tally_company)) await window.Tally.restart(); };
+
+  /* ---------------------------------------------------------------- ledgers */
+  let L = null;
+  async function ledgers(company, check) {
+    await (company ? 0 : reload());
+    const list = D.companies.filter(c => c.enabled && c.tally_company);
+    if (!list.length) return page("ledgers", head("Ledgers", "Which Tally ledger each ERPNext account goes to.") + '<div class="card empty_card">Link a company first. <a href="#links">Open Companies</a></div>');
+    company ||= list[0].company;
+    L = { company, edits: {}, only: false, q: "", ...(await api("ledgers", { company, check: check ? 1 : 0 })) };
+    page("ledgers", head("Ledgers", "ERPNext names are used as they are, unless you type another name.", `<select style="width:auto" data-ch="lCo" aria-label="Company">${list.map(c => `<option ${c.company === company ? "selected" : ""}>${esc(c.company)}</option>`).join("")}</select><button class="btn" data-act="lCheck">Check in Tally</button>`) +
+      (L.message ? `<div class="note bad">${esc(L.message)}</div>` : "") + `<div class="row" style="margin-bottom:12px"><input type="search" class="grow" style="width:auto" id="lq" placeholder="Search accounts" aria-label="Search accounts">${check && !L.message ? `<label class="row">${sw("lOnly", false, "Only missing")}<span>Only missing in Tally</span></label>` : ""}</div>
+      <div class="card scroll" id="lt"></div><datalist id="ln">${L.names.map(n => `<option value="${esc(n)}">`).join("")}</datalist>
+      <div class="savebar"><span class="grow"></span><button class="btn pri" data-act="lSave">Save</button></div>`);
+    $("#lq").oninput = e => { L.q = e.target.value.toLowerCase(); drawLedgers(); };
+    drawLedgers();
+  }
+  function drawLedgers() {
+    const rows = L.rows.filter(r => (!L.only || r.found === false) && (r.account + r.ledger).toLowerCase().includes(L.q));
+    $("#lt").innerHTML = rows.length ? `<table><thead><tr><th>ERPNext account</th><th>Type</th><th style="width:42%">Tally ledger</th><th></th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.account)}</td><td class="muted small">${esc(r.type)}</td><td><input type="text" list="ln" data-ch="lName" data-account="${esc(r.account)}" value="${esc(L.edits[r.account] ?? r.ledger)}" aria-label="Tally ledger for ${esc(r.account)}"></td><td>${r.found == null ? "" : r.found ? '<span class="tag ok">In Tally</span>' : '<span class="tag bad">Missing</span>'}</td></tr>`).join("")}</tbody></table>` : '<div class="empty_card">No account to show.</div>';
+  }
+  change.lName = el => { L.edits[el.dataset.account] = el.value; dirty = true; };
+  change.lOnly = el => { L.only = el.checked; drawLedgers(); };
+  const leave = async () => !dirty || ask("Leave without saving?", "Your changes on this page are not saved yet.", "Leave", true);
+  change.lCo = async el => { if (!await leave()) { el.value = L.company; return; } dirty = false; await ledgers(el.value); };
+  act.lCheck = async () => { if (!await leave()) return; dirty = false; await ledgers(L.company, 1); };
+  act.lSave = async () => { await api("save_settings", { ledger_map: L.edits }); dirty = false; toast("Saved"); await ledgers(L.company, L.rows.some(r => r.found != null)); };
+
+  /* ---------------------------------------------------------------- settings */
+  async function settings() {
+    await reload();
+    const s = D.settings, inp = (k, l, h = "", type = "text") => `<label class="f"><span>${l}</span><input type="${type}" data-ch="set" data-key="${k}" value="${esc(s[k])}">${h ? `<small>${h}</small>` : ""}</label>`;
+    page("settings", head("Settings", "How ERPNext reaches Tally, and the names it uses there.", `<label class="row"><span>Live sync</span>${sw("live", s.enabled, "Live sync")}</label><button class="btn" data-act="setCheck">Save and check connection</button>`) + `<div id="conn"></div>
+      <section class="card"><header><h2>Connection</h2></header><div class="pad grid2">${inp("tally_url", "Tally address", "Keep this on a private network. Tally has no password on this port.")}${inp("timeout", "Wait for Tally (seconds)", "", "number")}
+        <label class="f"><span>Tally version</span><select data-ch="set" data-key="ledger_format">${["TallyPrime 3 or later", "Older"].map(o => `<option ${s.ledger_format === o ? "selected" : ""}>${o}</option>`).join("")}</select></label></div></section>
+      <section class="card"><header><h2>Names in Tally</h2></header><div class="pad grid2">${inp("round_off_ledger", "Round off ledger")}${inp("godown", "Default godown")}${inp("customer_group", "Group for customers")}${inp("sales_voucher_type", "Voucher type for sales invoices")}${inp("credit_note_voucher_type", "Voucher type for credit notes")}${inp("discount_ledger", "Discount ledger", "Used by the document types under More documents only.")}</div></section>
+      <section class="card"><header><h2>When sending fails, and history</h2></header>
+        <div class="li"><span class="grow">Try again every 10 minutes</span>${sw("setFlag", s.auto_retry, "Try again every 10 minutes", 'data-key="auto_retry"')}</div>
+        <div class="li"><span class="grow">Tell the person who saved the document</span>${sw("setFlag", s.notify_user, "Tell the person who saved the document", 'data-key="notify_user"')}</div>
+        <div class="pad grid2" style="border-top:1px solid var(--line)">${inp("max_attempts", "Stop after this many tries", "", "number")}${inp("keep_logs_days", "Keep technical details (days)", "", "number")}${inp("keep_history_days", "Keep history (days)", "0 keeps it for good", "number")}</div></section>
+      <div class="savebar"><span class="grow"></span><button class="btn pri" data-act="setSave">Save</button></div>`);
+  }
+  change.live = async el => {
+    if (!el.checked && !await ask("Pause live sync?", "Nothing goes to Tally until you switch it on again. What is saved meanwhile is sent then.", "Pause", true)) { el.checked = true; return; }
+    await api("save_settings", { values: { enabled: el.checked ? 1 : 0 } }); D.settings.enabled = el.checked ? 1 : 0; window.Tally.about().live = D.settings.enabled; toast(el.checked ? "Live sync is on" : "Live sync is paused");
+  };
+  change.set = el => { D.settings[el.dataset.key] = el.type === "number" ? +el.value : el.value; dirty = true; };
+  change.setFlag = el => { D.settings[el.dataset.key] = el.checked ? 1 : 0; dirty = true; };
+  act.setSave = async () => { await api("save_settings", { values: D.settings }); dirty = false; toast("Saved"); };
+  act.setCheck = async () => { await act.setSave(); await act.check(); };
+
+  /* ---------------------------------------------------------------- events */
+  async function run(fn, el) {
+    const busy = el?.matches?.("button.btn") ? el : null;
+    if (busy) busy.disabled = true;
+    try { await fn(el); } catch (e) { toast(e.message, true); } finally { if (busy?.isConnected) busy.disabled = false; }
+  }
+  document.addEventListener("click", e => { if (swallow) { swallow = false; return; } const el = e.target.closest("[data-act]"); if (el && !e.target.closest("input,select") && !el.disabled) run(act[el.dataset.act], el); });
+  document.addEventListener("change", e => { const el = e.target.closest("[data-ch]"); if (el) run(change[el.dataset.ch], el); });
+  document.addEventListener("input", e => { if (M && e.target.closest("[data-ch]")) dirty = true; });
+
+})();

@@ -1,0 +1,147 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 20:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "title",
+  "enabled",
+  "document_type",
+  "target",
+  "send_on",
+  "cb1",
+  "update_existing",
+  "create_missing",
+  "cancel_in_tally",
+  "company_mode",
+  "conditions",
+  "template",
+  "sb1",
+  "fields_map"
+ ],
+ "fields": [
+  {
+   "fieldname": "title",
+   "fieldtype": "Data",
+   "label": "Title",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "in_list_view": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "document_type",
+   "fieldtype": "Link",
+   "label": "Document Type",
+   "options": "DocType",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "target",
+   "fieldtype": "Data",
+   "label": "Tally record",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "send_on",
+   "fieldtype": "Select",
+   "label": "Send On",
+   "options": "Save\nSubmit\nManual",
+   "default": "Manual",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "cb1",
+   "fieldtype": "Column Break",
+   "label": "Cb1"
+  },
+  {
+   "fieldname": "update_existing",
+   "fieldtype": "Check",
+   "label": "Update Existing",
+   "default": "1"
+  },
+  {
+   "fieldname": "create_missing",
+   "fieldtype": "Check",
+   "label": "Create missing customers and items first",
+   "default": "1"
+  },
+  {
+   "fieldname": "cancel_in_tally",
+   "fieldtype": "Check",
+   "label": "Cancel In Tally",
+   "default": "0"
+  },
+  {
+   "fieldname": "company_mode",
+   "fieldtype": "Select",
+   "label": "Company Mode",
+   "options": "From the document\nAll linked companies",
+   "default": "From the document"
+  },
+  {
+   "fieldname": "conditions",
+   "fieldtype": "Code",
+   "label": "Conditions",
+   "options": "JSON"
+  },
+  {
+   "fieldname": "template",
+   "fieldtype": "Data",
+   "label": "Template",
+   "hidden": 1
+  },
+  {
+   "fieldname": "sb1",
+   "fieldtype": "Section Break",
+   "label": "Fields"
+  },
+  {
+   "fieldname": "fields_map",
+   "fieldtype": "Table",
+   "label": "Fields",
+   "options": "Tally Mapping Field"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-23 20:00:00",
+ "modified_by": "Administrator",
+ "module": "Tally Sync",
+ "name": "Tally Mapping",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Tally Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "hash",
+ "title_field": "title",
+ "track_changes": 1
+}

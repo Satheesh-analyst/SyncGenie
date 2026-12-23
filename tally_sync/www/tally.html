@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tally Sync Master Dashboard</title>
+<link rel="icon" href="/assets/tally_sync/images/logo.svg">
+<link rel="stylesheet" href="/assets/tally_sync/css/app.css?v={{ version }}">
+</head>
+<body data-csrf="{{ csrf_token }}" data-site="{{ site }}">
+<header class="top">
+    <button class="menu" type="button" aria-label="Open menu" aria-controls="side"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    <img class="brand" src="/assets/tally_sync/images/logo.svg" alt="">
+    <h1>Tally Sync Master Dashboard <span><i style="font-style:normal">- </i><b id="site" style="font-weight:inherit"></b></span></h1>
+    <a href="/app">Back to ERPNext</a>
+</header>
+<div class="layout">
+    <nav class="side" id="side" aria-label="Dashboard">
+        <button class="group" type="button" data-tab="overview"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7M6 9.500V20h12V9.500"/></svg>Overview<b id="to_do" hidden></b></button>
+        <button class="group" type="button" data-tab="reconcile"><svg viewBox="0 0 24 24"><path d="M4 8h13M14 5l3 3-3 3M20 16H7M10 13l-3 3 3 3"/></svg>Reconciliation<svg class="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+        <div class="fold" data-fold="reconcile"><div><ul></ul></div></div>
+        <button class="group" type="button" data-tab="history"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>History<svg class="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+        <div class="fold" data-fold="history"><div><ul></ul></div></div>
+        <button class="group" type="button" data-tab="companies"><svg viewBox="0 0 24 24"><path d="M5 20V5h9v15M14 10h5v10M3 20h18M8 9h3M8 13h3"/></svg>Company status<svg class="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+        <div class="fold" data-fold="companies"><div><ul></ul></div></div>
+        {% if manager %}<div class="caption">Setup</div>
+        <button class="group" type="button" data-tab="documents"><svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5"/></svg>Documents</button>
+        <button class="group" type="button" data-tab="links"><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.700 0l3-3a4 4 0 00-5.700-5.700l-1 1M14 10a4 4 0 00-5.700 0l-3 3a4 4 0 005.700 5.700l1-1"/></svg>Link companies</button>
+        <button class="group" type="button" data-tab="ledgers"><svg viewBox="0 0 24 24"><path d="M5 4h12a2 2 0 012 2v14H7a2 2 0 01-2-2zM9 4v16M12.500 9H16M12.500 13H16"/></svg>Ledgers</button>
+        <button class="group" type="button" data-tab="settings"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>Settings</button>{% endif %}
+        <div class="tally" aria-live="polite"><span class="dot"></span><span>Checking Tally...</span></div>
+    </nav>
+    <div class="shade"></div>
+    <main>
+        <div class="page" id="overview" hidden>
+            <div class="title"><div><h2>Overview</h2><p>What is in Tally, and what needs you.</p></div><div class="row"><button class="btn" type="button" data-do="refresh">Refresh</button></div></div>
+            <div class="result"></div>
+        </div>
+        <div class="page" id="reconcile" hidden>
+            <div class="title"><div><h2>Reconciliation</h2><p>What ERPNext has, what was sent, and what Tally has now.</p></div><p class="when"></p></div>
+            <div class="types" role="group" aria-label="Document type"></div>
+            <div class="filters">
+                <button class="filter_button" type="button" aria-expanded="false">Filters <span></span><svg class="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+                <div class="filter_body"><form>
+                    <label class="wide">Company <select name="company" required></select></label>
+                    <label>From <input type="date" name="from_date" required></label>
+                    <label>To <input type="date" name="to_date" required></label>
+                    <button class="primary">Compare</button>
+                </form></div>
+            </div>
+            <div class="result"></div>
+        </div>
+        <div class="page" id="history" hidden>
+            <div class="title"><div><h2>History</h2><p>Who created, altered, cancelled or deleted what, when, and in which company.</p></div><p class="when"></p></div>
+            <div class="types" role="group" aria-label="Document type"></div>
+            <div class="filters">
+                <button class="filter_button" type="button" aria-expanded="false">Filters <span></span><svg class="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+                <div class="filter_body"><form>
+                    <label>From <input type="date" name="from_date" required></label>
+                    <label>To <input type="date" name="to_date" required></label>
+                    <button class="primary">Show</button>
+                </form></div>
+            </div>
+            <div class="result"></div>
+        </div>
+        <div class="page" id="companies" hidden>
+            <div class="title"><div><h2>Company status</h2><p>Which companies are up in Tally now.</p></div><button class="primary" type="button" style="margin-left:auto">Check again</button></div>
+            <div class="result"></div>
+        </div>
+        <div class="page" id="setup" hidden></div>
+    </main>
+</div>
+<div id="toasts" role="status" aria-live="polite"></div>
+{% if manager %}<script src="/assets/tally_sync/js/setup.js?v={{ version }}"></script>
+{% endif %}<script src="/assets/tally_sync/js/dashboard.js?v={{ version }}"></script>
+</body>
+</html>

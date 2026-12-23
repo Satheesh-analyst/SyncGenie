@@ -1,0 +1,38 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 20:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "account",
+  "tally_ledger"
+ ],
+ "fields": [
+  {
+   "fieldname": "account",
+   "fieldtype": "Link",
+   "label": "ERPNext Account",
+   "options": "Account",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "tally_ledger",
+   "fieldtype": "Data",
+   "label": "Tally Ledger",
+   "reqd": 1,
+   "in_list_view": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-23 20:00:00",
+ "modified_by": "Administrator",
+ "module": "Tally Sync",
+ "name": "Tally Ledger Map",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1
+}
