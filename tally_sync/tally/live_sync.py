@@ -622,8 +622,7 @@ def _no_lead_company(message):
 
 def customer_targets(doc):
     """Tally company of a customer, strictly: Customer > Lead > the Lead's Company. Nothing else is used, so a customer
-    without a lead (or whose lead has no company) is not sent on save; the Sync button of its first invoice
-    creates the ledger in that invoice's company."""
+    without a lead (or whose lead has no company) is not sent. An invoice never creates a customer."""
     if not _match_map():
         return tally_companies()
     if conf("tally_customer_rule") == "all":
@@ -691,16 +690,6 @@ def _push_customer(customer, companies=None):
     else:
         set_status("Customer", customer, "Synced")
     return {"ok": not failed, "companies": results, "company_error": company_error}
-
-
-def ensure_customer_ledger(customer, company, have=None):
-    """Used by invoice sync: create the ledger only if it is missing (never alters)."""
-    have = have if have is not None else fetch_names("Ledger", company)
-    if customer.lower() in have:
-        return "exists"
-    action = upsert_customer_ledger(frappe.get_doc("Customer", customer), company, have)
-    _cache().hdel(f"{_BLOCKED_KEY}::Customer", customer)  # it had no company of its own; now it is in Tally
-    return action
 
 
 def upsert_customer_ledger(doc, company, have=None):
@@ -1224,7 +1213,7 @@ def push_sales_invoice(invoice, force=False):
         for code in dict.fromkeys(row.item_code for row in doc.items):
             upsert_item(frappe.get_doc("Item", code), company, alter_existing=False)  # create if missing
         lines = voucher_lines(doc)
-        party = check_invoice_masters(doc, company, lines)  # checks ledgers + creates customer if missing
+        party = check_invoice_masters(doc, company, lines)
         xml = sales_invoice_payload(doc, company, party, lines)
         text = post(xml)
         result = parse_import_response(text)
@@ -1316,7 +1305,7 @@ def required_ledgers(lines):
 
 
 def check_invoice_masters(doc, company, lines):
-    """Check mapped ledgers exist, and create the customer ledger if missing. Returns the party ledger name."""
+    """Check that the mapped ledgers and the customer are in Tally. Creates nothing. Returns the party ledger name."""
     have = fetch_names("Ledger", company)
 
     missing = [f"'{l}' ({purpose}, from '{a}')" for l, a, purpose in required_ledgers(lines) if l.lower() not in have]
@@ -1330,8 +1319,29 @@ def check_invoice_masters(doc, company, lines):
     if vtype.lower() not in fetch_names("VoucherType", company):
         raise _waits(TallyError(f"Voucher type '{vtype}' does not exist in Tally company '{company}'."), person=True)
 
-    ensure_customer_ledger(doc.customer, company, have)
+    if doc.customer.lower() not in have:
+        error = TallyError(_customer_not_there(doc, company))
+        error.no_customer = True
+        raise error
     return doc.customer
+
+
+def _customer_not_there(doc, company):
+    """What the user reads. Saving the customer creates it only in the company of its Lead, so say what is in the way."""
+    text = f"Customer '{doc.customer}' was not found in Tally company '{company}'. "
+    if conf("tally_customer_rule") != "lead":
+        return text + "Open the customer and save it, so that it is created in Tally. Then press Sync here again."
+    lead = frappe.db.get_value("Customer", doc.customer, "lead_name")
+    of = frappe.db.get_value("Lead", lead, "company") if lead else None
+    if not lead:
+        todo = f"It has no Lead. Set a Lead of company '{doc.company}' in the customer and save it."
+    elif not of:
+        todo = f"Its Lead '{lead}' has no Company. Set '{doc.company}' in the Lead, then save the customer."
+    elif of != doc.company:
+        todo = f"Its Lead '{lead}' belongs to '{of}', so it is created only there. Create this ledger by hand in Tally, or correct the Lead and save the customer."
+    else:
+        todo = "Open the customer and save it, so that it is created in Tally."
+    return f"{text}{todo} Then press Sync here again."
 
 
 def _voucher_type(doc):
@@ -1493,9 +1503,9 @@ def _push_configured(doc, data, from_queue=False):
         found = _after_lost_reply(doc, company)
         if found:
             return found
+        party = check_invoice_masters(doc, company, lines)  # ledgers and customer: nothing is created when one is missing
         for code in dict.fromkeys(i["item"] for i in lines["items"]):
             upsert_item(frappe.get_doc("Item", code), company, alter_existing=False)  # create if missing
-        party = check_invoice_masters(doc, company, lines)  # checks ledgers, creates the customer if missing
         xml = sales_invoice_payload(doc, company, party, lines)
         attempted = True
         _cache().hset(_UNSURE_KEY, name, json.dumps({"total": lines["total"], "by": frappe.session.user}))
@@ -1528,8 +1538,9 @@ def _push_configured(doc, data, from_queue=False):
         message = str(e)
         lost = attempted and getattr(e, "maybe_sent", False)  # sent, but no answer: looked for in Tally before it is sent again
         clash = not attempted and "duplicate entry" in message.lower()  # somebody just created the same customer or item
-        queue = lost or clash or not attempted and (getattr(e, "fatal", False) or getattr(e, "waits", False))
-        person = getattr(e, "person", False)
+        queue = lost or clash or not attempted and (getattr(e, "fatal", False) or getattr(e, "waits", False)
+                                           or from_queue and getattr(e, "no_customer", False))  # already in the queue: it stays there
+        person = getattr(e, "person", False) or getattr(e, "no_customer", False)
         if queue:
             _pending_add(name, data)
         previous = last_error("Sales Invoice", name) if from_queue else None  # retries: log each error once

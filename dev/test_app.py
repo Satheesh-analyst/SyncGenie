@@ -106,8 +106,8 @@ frappe.session.user = "nobody@example.com"; ok("no permission, no send", "permis
 
 # --- a customer without a Lead, made by its first invoice
 api.save_settings({"customer_companies": "The company of the customer's Lead"}); new("Customer", name="Walk In", customer_name="Walk In").insert(); sim.flush()
-ok("no lead: listed", task("Walk In")["state"] == "blocked"); r = push(invoice("SINV-W", party="Walk In").name); ok("its invoice makes it, and the list is clear", r["ok"] and "walk in" in B["Ledger"] and not task("Walk In"), r)
-api.save_settings({"customer_companies": "All linked companies"})
+ok("no lead: listed", task("Walk In")["state"] == "blocked"); r = push(invoice("SINV-W", party="Walk In").name); ok("its invoice does not make it: told why, nothing sent", not r["ok"] and "was not found in Tally" in r["error"] and "no Lead" in r["error"] and "walk in" not in B["Ledger"] and not V("SINV-W"), r)
+api.save_settings({"customer_companies": "All linked companies"}); r = push("SINV-W"); ok("other rule: save the customer", not r["ok"] and "Open the customer and save it" in r["error"], r); frappe.get_doc("Customer", "Walk In").save(); sim.flush(); r = push("SINV-W"); ok("after saving the customer it goes", r["ok"] and V("SINV-W") and not task("Walk In"), r)
 B["Ledger"].pop("round off"); r = push(invoice("SINV-RO", party="Walk In").name); B["Ledger"]["round off"] = None
 ok("missing ledger names the screen, not a config key", r["queued"] and "Ledgers page" in r["message"] and "tally_" not in r["message"] and task("SINV-RO")["state"] == "failed", r)
 

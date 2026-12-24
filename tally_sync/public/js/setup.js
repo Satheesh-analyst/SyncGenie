@@ -87,7 +87,7 @@
   const icon = path => `<span class="icon"><svg viewBox="0 0 24 24">${path}</svg></span>`;
   const builtIn = () => BUILT_IN.map(([key, title, text, on, path]) => `<div class="li">${icon(path)}<div class="grow"><div class="t">${title}</div><div class="small">${text}</div></div><span class="tag">${on}</span>${sw("core", D.settings[key], `Send ${title}`, `data-key="${key}"`)}</div>`).join("");
   const customerRule = () => `<label class="f"><span>A new customer goes to</span><select data-ch="coreRule">${["All linked companies", "The company of the customer's Lead"].map(o => `<option ${D.settings.customer_companies === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>
-    <small>With "Lead", a customer without a Lead is made in Tally when its first invoice is sent.</small></label>`;
+    <small>With "Lead", a customer without a Lead is not sent. An invoice never creates a customer: save the customer first.</small></label>`;
   const pickSettings = () => Object.fromEntries(["sync_customers", "sync_items", "sync_invoices", "customer_companies"].map(k => [k, D.settings[k]]));
   const inWizard = () => document.body.classList.contains("wizard");
   change.core = async el => {

@@ -336,7 +336,7 @@ def _page_history(from_date, to_date, show="", search="", document_type=""):
     return {"counts": counts, "types": types, "rows": rows, "total": total, "kept_days": cint(settings.get().keep_history_days) or None}
 
 
-NEEDS_A_PERSON = ("Missing in Tally", "Voucher type", "More than one open")
+NEEDS_A_PERSON = ("Missing in Tally", "Customer '", "Voucher type", "More than one open")
 
 
 def _page_attention():

@@ -488,15 +488,16 @@ def _retry(s):
     if tally.enabled("invoices"):  # always: the user was told that these go by themselves
         tally.check_lost_replies()
         tally.retry_cancels()
-        tally.retry_pending_invoices()
-    if not cint(s.auto_retry):
-        return
     for doctype, feature in (("Customer", "customers"), ("Item", "items")):
-        for name in tally.failed_names(doctype) if tally.enabled(feature) else []:
+        for name in tally.failed_names(doctype) if tally.enabled(feature) and cint(s.auto_retry) else []:
             if not frappe.db.exists(doctype, name):
                 tally.set_status(doctype, name, "Synced")  # deleted in ERPNext
             elif tally._run(doctype, name).get("fatal"):
                 return  # Tally is not reachable: next round
+    if tally.enabled("invoices"):
+        tally.retry_pending_invoices()  # after the customers they may be waiting for
+    if not cint(s.auto_retry):
+        return
     rows = frappe.get_all("Tally Sync Log", filters={"status": "Failed", "can_retry": 1, "attempts": ["<", cint(s.max_attempts) or 50]},
                           fields=["name", "mapping", "reference_doctype", "reference_name", "company"], order_by="last_attempt asc", limit=100)
     for r in rows:
