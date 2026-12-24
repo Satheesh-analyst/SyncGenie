@@ -42,6 +42,19 @@ class Tally:
         if company not in self.open:
             return self.err(f"Could not set 'SVCurrentCompany' to '{company}'")
         b = self.books[company]
+        INFO = "<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DESC><CMPINFO><COMPANY>0</COMPANY><LEDGER>134</LEDGER><STOCKITEM>28</STOCKITEM><VOUCHER>32</VOUCHER></CMPINFO></DESC><DATA><COLLECTION>"  # as real TallyPrime
+        aliases = lambda k: [n.text for n in b["Ledger"][k].findall("NAME.LIST/NAME")][1:] if b["Ledger"][k] is not None else []
+        if "<ID>TSLedgerNames</ID>" in body:
+            names = lambda k: "".join(f"<NAME>{html.escape(n)}</NAME>" for n in [self.names.get(k, k.title()), *aliases(k)])
+            return INFO + "".join(f'<LEDGER NAME="{html.escape(self.names.get(k, k.title()))}"><LANGUAGENAME.LIST><NAME.LIST TYPE="String">{names(k)}</NAME.LIST></LANGUAGENAME.LIST></LEDGER>' for k in b["Ledger"]) + "</COLLECTION></DATA></BODY></ENVELOPE>"
+        if "<ID>TSVoucherValues</ID>" in body:
+            i, (start, end) = re.search(r"\$MasterID = (\d+)<", body).group(1), (re.search(rf'<{t} TYPE="Date">(\d+)<', body).group(1) for t in ("SVFROMDATE", "SVTODATE"))
+            def stored(v):  # every ledger line comes a second time as ALLLEDGERENTRIES, with the sales lines
+                x = copy.deepcopy(v["el"]); ET.SubElement(x, "MASTERID", TYPE="Number").text = " " + v["id"]
+                for line in x.findall("LEDGERENTRIES.LIST"): line = copy.deepcopy(line); line.tag = "ALLLEDGERENTRIES.LIST"; x.append(line)
+                for line in x.findall("ALLINVENTORYENTRIES.LIST"): more = ET.SubElement(x, "ALLLEDGERENTRIES.LIST"); ET.SubElement(more, "LEDGERNAME").text = "Sales"; ET.SubElement(more, "AMOUNT").text = line.findtext("AMOUNT")
+                return ET.tostring(x, "unicode")
+            return INFO + "".join(stored(v) for v in b["vouchers"].values() if v["id"] == i and start <= v["el"].findtext("DATE") <= end) + "</COLLECTION></DATA></BODY></ENVELOPE>"
         if "TCConnectorList" in body:
             t = re.search(r"<TYPE>(\w+)</TYPE>", body.split("TDLMESSAGE")[1]).group(1)
             return rows(t.upper(), [self.names.get(n, n.title()) for n in b[t]])
@@ -90,6 +103,11 @@ class Tally:
                 return self.err(f"{under} '{parent}' does not exist!")
             if el.tag == "STOCKITEM" and el.get("ACTION") == "Create" and (el.findtext("BASEUNITS") or "").lower() not in b["Unit"]:
                 return self.err(f"Unit '{el.findtext('BASEUNITS')}' does not exist!")
+            if el.tag == "LEDGER":  # a name or alias can be used only once
+                mine = [n.text.lower() for n in el.findall("NAME.LIST/NAME")]
+                used = {n.lower() for k in have if not (el.get("ACTION") == "Alter" and k == name.lower()) for n in (k, *aliases(k))}
+                if len(set(mine)) < len(mine) or used & set(mine):
+                    return self.err("Duplicate entry")
             if el.get("ACTION") == "Alter":
                 if name.lower() not in have:
                     return self.err(f"{store} '{name}' does not exist!")

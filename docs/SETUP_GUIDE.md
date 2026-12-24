@@ -105,7 +105,7 @@ Needed only when Tally runs: on a computer in our office, and ERPNext is somewhe
 *In SyncGenie*
 
 1. Under **Link companies**, choose the Tally company for each ERPNext company. A company without a link sends nothing.
-2. Under **Documents**, switch on what goes to Tally.
+2. Under **Documents**, switch on what goes to Tally. With several companies, you can also tick the ones that get every new item.
 3. Under **Ledgers**, press **Check in Tally**. Create the ledgers that are missing in Tally, or type the name Tally uses.
 4. Send one small invoice to a test company first, and compare it in Tally.
 

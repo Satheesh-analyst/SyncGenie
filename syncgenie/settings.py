@@ -16,6 +16,12 @@ def linked_companies():
             if cint(r.enabled) and (r.tally_company or "").strip()}
 
 
+def item_companies():
+    """ERPNext companies whose Tally books get every new item (used when items_everywhere is on)."""
+    linked = linked_companies()
+    return [r.company for r in get().get("companies") or [] if cint(r.new_items) and r.company in linked]
+
+
 def ledger_map():
     return {r.account: r.tally_ledger.strip() for r in get().get("ledger_map") or [] if (r.tally_ledger or "").strip()}
 
@@ -28,6 +34,10 @@ def legacy(key):
         return linked_companies() or {"(none linked yet)": "(none linked yet)"}
     if key == "tally_company_exact":
         return 1
+    if key == "tally_item_companies":  # None = the company of the item
+        return item_companies() if cint(s.items_everywhere) else None
+    if key == "tally_return_values":
+        return cint(s.return_from_tally)
     if key == "tally_customer_rule":
         return "lead" if (s.customer_companies or "").startswith("The company") else "all"
     if key == "tally_ledger_map":

@@ -52,7 +52,7 @@
     { key: "companies", title: "Link companies and choose documents", who: "In SyncGenie",
       steps: [
         { text: "Under **Link companies**, choose the Tally company for each ERPNext company. A company without a link sends nothing." },
-        { text: "Under **Documents**, switch on what goes to Tally." },
+        { text: "Under **Documents**, switch on what goes to Tally. With several companies, you can also tick the ones that get every new item." },
         { text: "Under **Ledgers**, press **Check in Tally**. Create the ledgers that are missing in Tally, or type the name Tally uses." },
         { text: "Send one small invoice to a test company first, and compare it in Tally." }] },
     { key: "install", title: "On the ERPNext server, if the System check asks for it", who: "On the ERPNext server, in the bench folder. Replace <site> with the name of your site.",

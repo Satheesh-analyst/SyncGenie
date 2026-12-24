@@ -44,7 +44,7 @@ Or from the archive:
 ```bash
 cd ~/frappe-bench
 mkdir -p apps/syncgenie
-tar -xzf ~/syncgenie-2.2.4.tar.gz -C apps/syncgenie --strip-components=1
+tar -xzf ~/syncgenie-2.3.0.tar.gz -C apps/syncgenie --strip-components=1
 ./env/bin/pip install -e apps/syncgenie
 grep -qx syncgenie sites/apps.txt || printf '\nsyncgenie\n' >> sites/apps.txt
 bench build --app syncgenie
@@ -111,6 +111,9 @@ Company permissions of a user also apply here. Sending an invoice needs Submit p
 - The end of the Tally name may change, so `ABC PVT LTD` also finds `ABC PVT LTD - FY 2027-28`.
 - Drafts are never sent. An invoice is sent once, and that is stored permanently.
 - An invoice never creates a customer. If the customer is not in Tally, the user is told to save the customer first. A missing item is created.
+- A customer's ledger has the customer name, and the customer ID as alias. When that name is taken by another ledger, a new ledger gets the ID as its name.
+- A new item goes to the company of the item, or to every company ticked under Documents.
+- A credit note's popup starts with the figures its sales invoice holds in Tally now. If Tally cannot be read, with the figures that were sent, and the popup says so. This can be switched off under Documents.
 - Tally gets one document at a time. With many users at once, the others wait their turn.
 - If Tally is off or busy, its company is closed, or a ledger is missing, the invoice stays in a queue and goes by itself within 10 minutes of this being solved.
 - If Tally's reply is lost, the app looks in Tally for the voucher before it sends again.

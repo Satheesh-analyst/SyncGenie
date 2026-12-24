@@ -15,7 +15,8 @@ def dt(name, fields, **k):
         open(f"{d}/{s}.py", "w", newline="\n").write(f"from frappe.model.document import Document\n\n\nclass {name.replace(' ', '')}(Document):\n    pass\n")
 
 dt("SyncGenie Company Link", [f("company", "Link", "ERPNext Company", options="Company", reqd=1, in_list_view=1),
-    f("tally_company", "Data", "Tally name starts with", in_list_view=1), f("enabled", "Check", default="1", in_list_view=1)], istable=1)
+    f("tally_company", "Data", "Tally name starts with", in_list_view=1), f("enabled", "Check", default="1", in_list_view=1),
+    f("new_items", "Check", "Gets every new item", default="1")], istable=1)
 dt("SyncGenie Ledger Map", [f("account", "Link", "ERPNext Account", options="Account", reqd=1, in_list_view=1),
     f("tally_ledger", "Data", "Tally Ledger", reqd=1, in_list_view=1)], istable=1)
 dt("SyncGenie Settings", [
@@ -31,6 +32,8 @@ dt("SyncGenie Settings", [
     f("sb0", "Section Break", "Built-in documents"), f("sync_customers", "Check", "Customers", default="1"), f("sync_items", "Check", "Items", default="1"),
     f("sync_invoices", "Check", "Sales invoices and credit notes", default="1"), f("rename_items", "Check", "Rename items in Tally too", default="1"),
     f("customer_companies", "Select", "A new customer goes to", options="All linked companies\nThe company of the customer's Lead", default="All linked companies"),
+    f("items_everywhere", "Check", "Create new items in several companies", default="0"),
+    f("return_from_tally", "Check", "Credit note starts with the values in Tally", default="1"),
     f("sb1", "Section Break", "Companies"), f("companies", "Table", options="SyncGenie Company Link"),
     f("sb2", "Section Break", "Ledger names"), f("ledger_map", "Table", options="SyncGenie Ledger Map")], issingle=1)
 dt("SyncGenie Mapping Field", [f("target_field", "Data", reqd=1, in_list_view=1), f("source_type", "Select", options="Field\nFixed", default="Field", in_list_view=1),

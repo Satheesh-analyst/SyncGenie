@@ -19,7 +19,8 @@ DASHBOARD_ROLES = dashboard.PAGE_ROLES
 LAYOUT = ("Section Break", "Column Break", "Tab Break", "HTML", "Button", "Heading", "Fold", "Image", "Password", "Signature", "Geolocation", "Table", "Table MultiSelect")
 HIDDEN_MODULES = ("Core", "Custom", "Desk", "Email", "Automation", "Printing", "Website", "Workflow", "Integrations", "Social", "SyncGenie")
 SETTING_FIELDS = ("enabled", "tally_url", "timeout", "auto_retry", "max_attempts", "keep_logs_days", "notify_user", "round_off_ledger", "discount_ledger", "godown", "ledger_format",
-                  "customer_group", "sales_voucher_type", "credit_note_voucher_type", "keep_history_days", "sync_customers", "sync_items", "sync_invoices", "customer_companies", "rename_items", "tally_place")
+                  "customer_group", "sales_voucher_type", "credit_note_voucher_type", "keep_history_days", "sync_customers", "sync_items", "sync_invoices", "customer_companies", "rename_items", "tally_place",
+                  "items_everywhere", "return_from_tally")
 
 
 def has_app_permission():
@@ -143,7 +144,8 @@ def bootstrap():
     return {
         "settings": {f: s.get(f) for f in SETTING_FIELDS}, "server_ip": check.tailscale_ip(),
         "companies": [{"company": c["name"], "abbr": c["abbr"], "tally_company": (linked[c["name"]].tally_company or "") if c["name"] in linked else "",
-                       "enabled": cint(linked[c["name"]].enabled) if c["name"] in linked else 0} for c in companies],
+                       "enabled": cint(linked[c["name"]].enabled) if c["name"] in linked else 0,
+                       "new_items": cint(linked[c["name"]].new_items) if c["name"] in linked else 1} for c in companies],
         "mappings": mapping_list(), "catalogue": public_catalogue(),
         "templates": [{"key": k, "title": t["title"], "document_type": t["document_type"], "target": t["target"]} for k, t in TEMPLATES.items()
                       if frappe.db.exists("DocType", t["document_type"])],
@@ -166,12 +168,15 @@ def save_settings(values=None, companies=None, ledger_map=None):
     if s.tally_url and not re.match(r"^https?://[^\s/]+/?$", s.tally_url):
         frappe.throw(_("The Tally address must look like http://100.64.0.5:9000"))
     if companies is not None:
-        s.set("companies", [{"company": c["company"], "tally_company": (c.get("tally_company") or "").strip(), "enabled": cint(c.get("enabled"))}
+        s.set("companies", [{"company": c["company"], "tally_company": (c.get("tally_company") or "").strip(), "enabled": cint(c.get("enabled")), "new_items": cint(c.get("new_items", 1))}
                             for c in frappe.parse_json(companies) if (c.get("tally_company") or "").strip()])
     if ledger_map is not None:  # {account: ledger}; an empty name goes back to the ERPNext name
         current = settings.ledger_map()
         current.update(frappe.parse_json(ledger_map))
         s.set("ledger_map", [{"account": a, "tally_ledger": l.strip()} for a, l in current.items() if (l or "").strip()])
+    linked = [c for c in s.get("companies") or [] if cint(c.enabled)]
+    if cint(s.items_everywhere) and linked and not any(cint(c.new_items) for c in linked):
+        frappe.throw(_("New items go to several companies: tick at least one linked company under Documents, or switch that off."))
     if cint(s.enabled):
         if install.earlier_app():
             frappe.throw(_("The earlier app tally_sync is still installed on this site, so every document would go to Tally twice. Uninstall it first, then switch live sync on."))

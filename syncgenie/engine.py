@@ -90,8 +90,9 @@ def _primary_address(doc):
 class Reader:
     """Reads "customer_name", "customer.gstin", "items.item_code", "items.item_code.gst_hsn_code" or "@address.city"."""
 
-    def __init__(self, doc, company):
+    def __init__(self, doc, company, customers=None):
         self.doc, self.company, self.links, self.ledgers = doc, company, {}, None
+        self.customers = customers or {}  # {customer ID: name of its ledger in this Tally company}
 
     def table_of(self, path):
         df = frappe.get_meta(self.doc.doctype).get_field(path.split(".")[0])
@@ -127,6 +128,8 @@ class Reader:
         shown = value
         if target == "Account":
             shown = self.ledger(value)
+        elif target == "Customer":
+            shown = self.customers.get(value, value)
         elif target == "Item Group" and not frappe.db.get_value("Item Group", value, "parent_item_group"):
             return ""  # ERPNext's top group is Tally's Primary
         elif target in STRIP:
@@ -170,9 +173,9 @@ def _transform(value, how):
     return value
 
 
-def read_values(mapping, doc, company):
+def read_values(mapping, doc, company, customers=None):
     """The Tally record's values for this document. Returns (values, reader)."""
-    reader, fields, values = Reader(doc, company), target_fields(mapping.target), {}
+    reader, fields, values = Reader(doc, company, customers), target_fields(mapping.target), {}
     rows_map = {r.target_field: r for r in mapping.fields_map if r.target_field in fields and (r.source or r.source_type == "Fixed")}
 
     def read(r, row=None):
@@ -335,7 +338,9 @@ def sync(mapping, doc, company, cancel=0, force=0, old_name=None, chain=()):
                        f'VCHTYPE="{TARGETS[mapping.target]["vtype"]}" ACTION="Cancel"><NARRATION>Cancelled in ERPNext: {tally.esc(doc.name)}</NARRATION></VOUCHER>')
             else:
                 xml, needed, reader = render(mapping, doc, company, action)
-                make_ready(needed, reader, mapping, company, target, chain)
+                customers = make_ready(needed, reader, mapping, company, target, chain)
+                if customers:
+                    xml = render(mapping, doc, company, action, customers)[0]
             _save(log, status="Sending", action=action, message="Sent, waiting for Tally's reply.")
             sending = True
             request = tally.import_envelope(target, "Vouchers", xml)
@@ -389,8 +394,8 @@ def _history(action, mapping, doc, company, target, message, **more):
                  how={"Save": "Saved in ERPNext", "Submit": "Submitted in ERPNext"}.get(mapping.send_on, "Send to Tally button") if action != "cancelled" else "Cancelled in ERPNext", **more)
 
 
-def render(mapping, doc, company, action="Create"):
-    values, reader = read_values(mapping, doc, company)
+def render(mapping, doc, company, action="Create", customers=None):
+    values, reader = read_values(mapping, doc, company, customers)
     spec = TARGETS[mapping.target]
     xml, needed = spec["build"](spec, values, context(mapping, doc, action))
     if spec["kind"] == "voucher":
@@ -426,12 +431,23 @@ LABEL = {"Ledger": "ledger", "StockItem": "stock item", "Unit": "unit", "StockGr
 
 
 def make_ready(needed, reader, mapping, company, target, chain):
-    """Everything the record points to must exist in Tally. Creates what it can, then names what is missing."""
-    missing = []
+    """Everything the record points to must exist in Tally. Creates what it can, then names what is missing.
+    Returns {customer ID: ledger name} for the customers whose ledger has another name than their ID."""
+    missing, customers = [], {}
     for tally_type, names in needed.items():
-        have = tally.fetch_names(tally_type, target)
-        for name in sorted(n for n in names if n and str(n).lower() not in have):
-            name = str(name)
+        ids = {str(n): reader.links[str(n).lower()][1] for n in names if n and reader.links.get(str(n).lower(), ("",))[0] == "Customer"} if tally_type == "Ledger" else {}
+        have = tally.fetch_ledgers(target) if ids else tally.fetch_names(tally_type, target)
+        for name, customer in sorted(ids.items()):
+            ledger = tally.customer_ledger(customer, have)
+            if not ledger and cint(mapping.create_missing):
+                tally.upsert_customer_ledger(frappe.get_doc("Customer", customer), target)
+                have = tally.fetch_ledgers(target)
+                ledger = tally.customer_ledger(customer, have)
+            if not ledger:
+                missing.append(f"ledger '{name}'")
+            elif ledger != customer:
+                customers[customer] = ledger
+        for name in sorted(str(n) for n in names if n and str(n) not in ids and str(n).lower() not in have):
             if cint(mapping.create_missing) and _create_missing(tally_type, name, reader, company, target, chain):
                 continue
             missing.append(f"{LABEL.get(tally_type, tally_type)} '{name}'")
@@ -446,16 +462,13 @@ def make_ready(needed, reader, mapping, company, target, chain):
         if suppliers:
             todo = f"Supplier '{suppliers[0]}' is not in Tally: switch on Suppliers under Documents in SyncGenie, or create this ledger in Tally."
         raise TallyError(f"Missing in Tally company '{target}': {', '.join(missing)}. {todo}")
+    return customers
 
 
 def _create_missing(tally_type, name, reader, company, target, chain):
     doctype, docname = reader.links.get(name.lower(), (None, None))
-    if (tally_type, doctype) in (("Ledger", "Customer"), ("StockItem", "Item")):  # built in: the same record as on save
-        linked_doc = frappe.get_doc(doctype, docname)
-        if doctype == "Item":
-            tally.create_item(linked_doc, target)
-        elif docname.lower() not in tally.fetch_names("Ledger", target):
-            tally.upsert_customer_ledger(linked_doc, target)
+    if (tally_type, doctype) == ("StockItem", "Item"):  # built in: the same record as on save
+        tally.create_item(frappe.get_doc(doctype, docname), target)
         return docname.lower() == name.lower()
     if doctype and (doctype, docname) not in chain and len(chain) < 5:
         for m in active_mappings().get(doctype, []):

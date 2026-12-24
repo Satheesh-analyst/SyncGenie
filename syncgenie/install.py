@@ -18,6 +18,12 @@ def after_install():
         move_over()
 
 
+def new_switches():
+    """Upgrade to 2.3: a site that already has settings does not get the default of a new switch by itself."""
+    if frappe.db.get_singles_dict(SETTINGS).get("return_from_tally") is None:
+        frappe.db.set_single_value(SETTINGS, "return_from_tally", 1)
+
+
 def earlier_app():
     """Both apps listen to the same documents. While the earlier one is installed, this one stays paused, or everything goes to Tally twice."""
     return "tally_sync" in frappe.get_installed_apps()
@@ -55,9 +61,12 @@ def _first_settings(s):
         s.customer_companies = "The company of the customer's Lead"
     match = (_earlier("tally_company_match") if s.tally_url else None) or {}
     match = json.loads(match) if isinstance(match, str) else match
+    several = (_earlier("tally_item_companies") if s.tally_url else None) or []
+    several = json.loads(several) if isinstance(several, str) else several
     for start, tally_company in match.items():
         for company in frappe.get_all("Company", filters={"name": ["like", f"{start}%"]}, pluck="name"):
-            s.append("companies", {"company": company, "tally_company": tally_company, "enabled": 1})
+            s.append("companies", {"company": company, "tally_company": tally_company, "enabled": 1, "new_items": int(not several or start in several)})
+    s.items_everywhere = int(any(c.new_items for c in s.get("companies") or [])) if several else 0
     ledgers = (_earlier("tally_ledger_map") if s.tally_url else None) or {}
     ledgers = json.loads(ledgers) if isinstance(ledgers, str) else ledgers
     for account, ledger in ledgers.items():

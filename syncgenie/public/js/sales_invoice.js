@@ -4,6 +4,7 @@
 //   quantity or rate changed  -> taxes, round off and total are calculated again
 //   a tax changed             -> round off and total are calculated again
 //   round off changed         -> total follows;  total changed -> round off takes the difference
+// A credit note starts with the figures that its sales invoice holds in Tally now, not with ERPNext's.
 // The invoice's Additional Discount is not sent. The ERPNext document is never changed.
 (() => {
     const METHOD = "syncgenie.tally.live_sync.";
@@ -186,12 +187,27 @@
         row_id: item.name, item_code: item.item_code, item_name: item.item_name,
         qty: Math.abs(Number(item.qty)), rate: Number(item.rate), tax_rates: item_rates(item)
     }));
+    // Credit note: put in what its sales invoice holds in Tally. Returns the totals when the whole invoice comes back.
+    function use_sent_values(rows, sent) {
+        rows.forEach(row => {
+            const value = sent.rows[row.row_id];
+            if (!value) return void (row.unknown = true);
+            row.erp = { qty: row.qty, rate: row.rate };
+            Object.assign(row, value);
+        });
+        if (!sent.exact) return null;
+        const subtotal = sum(rows.map(line_amount)), taxes = sent.exact.taxes.map(signed_paise), round_off = signed_paise(sent.exact.round_off);
+        return { subtotal, taxes, round_off, total: subtotal + sum(taxes) + round_off };
+    }
     // ==================== END TOTALS ====================
 
     const STYLE = `<style>
         .tally-config { font-size: 13px; font-weight: 500; color: var(--text-color); }
         .tally-config .company-info { font-size: 12px; color: var(--text-muted); margin-bottom: 12px; }
         .tally-config .not-linked { color: var(--red-600, #c0392b); }
+        .tally-config .source { font-size: 12px; margin-bottom: 10px; }
+        .tally-config .source.missing { color: var(--orange-600, #b7600b); }
+        .tally-config .from-erp { font-size: 11px; color: var(--text-muted); text-align: right; margin-top: 4px; }
         .tally-config .table-wrap { overflow-x: auto; border: 1px solid var(--border-color); border-radius: 6px; }
         .tally-config table { width: 100%; min-width: 500px; border-collapse: collapse; table-layout: fixed; }
         .tally-config th, .tally-config td { padding: 10px; border-bottom: 1px solid var(--border-color); vertical-align: middle; }
@@ -225,10 +241,18 @@
         const label = Number(doc.is_return) ? "Credit Note" : "Sales Invoice";
         const rows = popup_rows(doc), taxes = doc.taxes || [];
         const tally_company = (await frappe.call({ method: METHOD + "linked_company", args: { company: doc.company } })).message || "";
+        let sent = null; // credit note: the figures of its sales invoice in Tally
+        if (Number(doc.is_return) && doc.return_against) {
+            try {
+                sent = (await frappe.call({ method: METHOD + "return_values", args: { credit_note: doc.name }, silent: true, freeze: true, freeze_message: __("Reading the invoice from Tally...") })).message;
+            } catch (error) { /* told in the popup */ }
+            sent = sent?.off ? null : sent?.invoice ? sent : { found: false }; // off: the switch under Documents
+        }
+        const exact_totals = sent?.found ? use_sent_values(rows, sent) : null;
         const money = paise => new Intl.NumberFormat("en-IN", { style: "currency", currency: doc.currency || "INR" }).format(paise / 100);
         const ledger = account => String(account || "").replace(/ - [^-]*$/, ""); // "Output CGST @ 9% - TWPL"
 
-        let apply_taxes = taxes.length > 0, syncing = false, payload = null, totals = null, edited = false;
+        let apply_taxes = taxes.length > 0 && (!sent?.found || sent.apply_taxes), syncing = false, payload = null, totals = null, edited = false;
         const typed_wrong = new Set(); // boxes that do not hold a valid amount
 
         const dialog = new frappe.ui.Dialog({
@@ -237,6 +261,13 @@
         const wrapper = dialog.fields_dict.ui.$wrapper;
         const amount_row = (css, text, field, index = 0) => `<div class="summary-row ${css}"><span>${text}</span>
             <input type="number" step="0.01" class="form-control" aria-label="${text}" data-total="${field}" data-index="${index}"></div>`;
+        const from_erp = (row, key) => row.erp && row.erp[key] !== row[key] ? `<div class="from-erp">ERPNext: ${row.erp[key]}</div>` : "";
+        const unknown = rows.filter(row => row.unknown).map(row => row.item_code);
+        const source = !sent ? "" : !sent.found
+            ? `<div class="source missing">The Tally values of ${escape(doc.return_against)} were not found${sent.reason ? ` (${escape(sent.reason)})` : ""}. These are the ERPNext values: check them before you sync.</div>`
+            : (sent.live ? `<div class="source">Values taken from <b>${escape(doc.return_against)}</b>, as it is in Tally now.</div>`
+                : `<div class="source missing">Tally could not be read (${escape(sent.reason)}). These are the values of <b>${escape(doc.return_against)}</b> as they were sent to Tally.</div>`) +
+              (unknown.length ? `<div class="source missing">Not found in it, so the ERPNext value is shown: ${escape(unknown.join(", "))}. Check before you sync.</div>` : "");
         const summary = (css, text) => `<div class="summary-row ${css}"><span>${text}</span><span class="value"></span></div>`;
 
         wrapper.html(`${STYLE}
@@ -244,6 +275,7 @@
                 <div class="company-info">${escape(doc.company)} &nbsp;→&nbsp;
                     ${tally_company ? `<b>${escape(tally_company)}</b>` : '<b class="not-linked">Not linked to Tally</b>'}
                 </div>
+                ${source}
                 <div class="table-wrap"><table>
                     <thead><tr>
                         <th style="width:8%;text-align:center">S.No</th><th style="width:36%">Item</th>
@@ -254,15 +286,15 @@
                         <td style="text-align:center">${i + 1}</td>
                         <td><div class="item-code">${escape(row.item_code)}</div>
                             ${row.item_name && row.item_name !== row.item_code ? `<div class="item-name">${escape(row.item_name)}</div>` : ""}</td>
-                        <td><input type="number" aria-label="Quantity" class="form-control" data-key="qty" min="0" step="0.001" value="${row.qty}"></td>
-                        <td><input type="number" aria-label="Rate" class="form-control" data-key="rate" min="0" step="0.01" value="${row.rate}"></td>
+                        <td><input type="number" aria-label="Quantity" class="form-control" data-key="qty" min="0" step="0.001" value="${row.qty}">${from_erp(row, "qty")}</td>
+                        <td><input type="number" aria-label="Rate" class="form-control" data-key="rate" min="0" step="0.01" value="${row.rate}">${from_erp(row, "rate")}</td>
                         <td class="amount"></td></tr>`).join("")}</tbody>
                 </table></div>
                 <div class="bottom">
                 ${Number(doc.is_return) ? `<div class="reference">Reference: <b>${escape(doc.return_against || "None")}</b></div>` : ""}
                 <div class="summary">
                     ${summary("subtotal", "Subtotal")}
-                    ${taxes.length ? '<div class="summary-row"><label><input type="checkbox" class="apply-taxes" checked> Taxes</label></div>' : ""}
+                    ${taxes.length ? `<div class="summary-row"><label><input type="checkbox" class="apply-taxes" ${apply_taxes ? "checked" : ""}> Taxes</label></div>` : ""}
                     ${taxes.map((tax, i) => amount_row("tax-row", escape(ledger(tax.account_head)), "tax", i)).join("")}
                     ${amount_row("round-off", "Round Off", "round_off")}
                     ${amount_row("grand-total", "Grand Total", "total")}
@@ -396,6 +428,10 @@
             }
         });
 
+        if (exact_totals && exact_totals.taxes.length === (apply_taxes ? taxes.length : 0)) {
+            totals = exact_totals; // the whole invoice comes back: the same taxes, round off and total as in Tally
+            try { edited = JSON.stringify(calculate(doc, rows, apply_taxes)) !== JSON.stringify(totals); } catch (error) { edited = true; }
+        }
         dialog.show();
         show();
     }

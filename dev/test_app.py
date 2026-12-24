@@ -1,5 +1,6 @@
 """python dev/test_app.py   Runs the real app code against dev/sim.py."""
 import json, os, random, sys
+import xml.etree.ElementTree as ET
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sim
 from sim import AB, CO, DB, TALLY, frappe, invoice, new
@@ -99,7 +100,8 @@ DB["Customer"]["ARJUN MOHAN"] = {**DB["Customer"].pop("ARJUN M"), "name": "ARJUN
 DB["Address"]["Arjun-Billing"]["links"][0]["link_name"] = "ARJUN MOHAN"
 from syncgenie import events
 events.on_rename(frappe.get_doc("Customer", "ARJUN MOHAN"), "after_rename", "ARJUN M", "ARJUN MOHAN", False); sim.flush()
-ok("rename keeps one ledger", "arjun mohan" in B["Ledger"] and "arjun m" not in B["Ledger"], history("ARJUN MOHAN"))
+names = lambda key, b=B: [n.text for n in b["Ledger"][key].findall("NAME.LIST/NAME")]
+ok("rename keeps one ledger: same name, new ID as alias", names("arjun m") == ["ARJUN M", "ARJUN MOHAN"] and "arjun mohan" not in B["Ledger"], history("ARJUN MOHAN"))
 api.save_settings({"customer_companies": "The company of the customer's Lead"}); frappe.get_doc("Customer", "Kavi & Sons").save(); sim.flush()
 ok("lead rule: named in the list, not retried", task("Kavi & Sons")["state"] == "blocked" and "no Lead" in task("Kavi & Sons")["message"] and not live_sync.failed_names("Customer"), task("Kavi & Sons"))
 api.save_settings({"customer_companies": "All linked companies"}); r = api.send_again("Customer", "Kavi & Sons"); ok("send again", r["status"] == "Success" and "kavi & sons" in B["Ledger"] and not task("Kavi & Sons"), r)
@@ -308,6 +310,65 @@ for k in range(300):
     else:  # through the popup
         invoice(name, lines=lines, sign=s, return_against="SINV-1" if s < 0 else None, **KS); r = push(name); good_one, v = r["ok"], (V(name) or {}).get("el")
     ok(f"random {name} in Tally with a full rupee", good_one and v is not None and next(v.iter("LEDGERENTRIES.LIST")).findtext("AMOUNT").endswith(".00"), last(name).get("message") if buy else r)
+# --- 2.3: customer name = ledger, ID = alias, in every document
+B2 = TALLY.books["Testing Company"]
+two = [{"company": CO, "tally_company": "NOVA WINDOWS PVT LTD", "enabled": 1}, {"company": "Testing Company", "tally_company": "Testing Company", "enabled": 1}]
+api.save_settings({"enabled": 1, "customer_companies": "All linked companies", "sync_customers": 1, "sync_items": 1, "sync_invoices": 1}, companies=two)
+def customer(name, title, **kw): new("Customer", name=name, customer_name=title, **kw).insert(); sim.flush()
+customer("CUST-0001", "Priya Homes"); ok("ledger named by the customer, ID as alias, in both companies", names("priya homes") == names("priya homes", B2) == ["Priya Homes", "CUST-0001"])
+customer("CUST-0002", "Priya Homes"); ok("the same name again: named by its ID", names("cust-0002") == ["CUST-0002"] and names("priya homes") == ["Priya Homes", "CUST-0001"], history("CUST-0002"))
+customer("CUST-0003", "HDFC Bank"); ok("a customer called like another ledger keeps its ID", names("cust-0003") == ["CUST-0003"])
+B["Ledger"]["cust-0004"] = ET.fromstring('<LEDGER NAME="CUST-0004"><NAME.LIST><NAME>CUST-0004</NAME></NAME.LIST></LEDGER>'); TALLY.names["cust-0004"] = "CUST-0004"
+customer("CUST-0004", "Old Client"); ok("a ledger from before gets the name, no second one", names("old client") == ["Old Client", "CUST-0004"] and "cust-0004" not in B["Ledger"])
+c = frappe.get_doc("Customer", "CUST-0001"); c.customer_name = "Priya Homes LLP"; c.save(); sim.flush(); ok("a new customer name reaches the ledger", names("priya homes llp") == ["Priya Homes LLP", "CUST-0001"] and "priya homes" not in B["Ledger"])
+invoice("N-1", party="CUST-0001"); r = push("N-1"); ok("invoice on the ledger's name", r["ok"] and "Priya Homes LLP" in amounts(V("N-1")) and V("N-1")["el"].findtext("PARTYLEDGERNAME") == "Priya Homes LLP", r)
+invoice("N-SO", dt="Sales Order", party="CUST-0001"); v = sent("N-SO", "Sales Order"); ok("sales order too", v is not None and v.findtext("PARTYLEDGERNAME") == "Priya Homes LLP")
+pay("N-PAY", "Receive", "Cash", "HDFC Bank", 100, 0, 100, party=("Customer", "CUST-0001"), ref="N-1"); v = sent("N-PAY", "Receipt"); ok("payment too", v is not None and "Priya Homes LLP" in [x.findtext("LEDGERNAME") for x in v.iter("ALLLEDGERENTRIES.LIST")])
+new("Journal Entry", name="N-JV", company=CO, posting_date="2026-12-22", accounts=[dict(account=f"HDFC Bank - {AB}", debit=40), dict(account="x", party_type="Customer", party="CUST-0001", credit=40)]).insert().submit(); v = sent("N-JV", "Journal"); ok("journal too", v is not None and "Priya Homes LLP" in [x.findtext("LEDGERNAME") for x in v.iter("ALLLEDGERENTRIES.LIST")])
+sim.QUEUE.clear(); new("Customer", name="CUST-0005", customer_name="Never Sent").insert(); sim.QUEUE.clear(); new("Journal Entry", name="N-JV2", company=CO, posting_date="2026-12-22", accounts=[dict(account=f"HDFC Bank - {AB}", debit=40), dict(account="x", party_type="Customer", party="CUST-0005", credit=40)]).insert().submit(); v = sent("N-JV2", "Journal")
+ok("a customer made by a journal, then used by its name", v is not None and names("never sent") == ["Never Sent", "CUST-0005"] and "Never Sent" in [x.findtext("LEDGERNAME") for x in v.iter("ALLLEDGERENTRIES.LIST")], last("N-JV2"))
+
+# --- 2.3: new items in the ticked companies
+def item(code, **kw): new("Item", name=code, item_name=code, item_group="Sliding", stock_uom="Nos", is_stock_item=1, **kw).insert(); sim.flush()
+where = lambda code: (code.lower() in B["StockItem"], code.lower() in B2["StockItem"])
+item("M-OFF", item_defaults=[{"company": CO}]); ok("switch off: the item's company only", where("M-OFF") == (True, False))
+api.save_settings({"items_everywhere": 1}); item("M-ON", item_defaults=[{"company": CO}]); ok("switch on: every ticked company", where("M-ON") == (True, True))
+item("M-NONE"); ok("without a company in the item too", where("M-NONE") == (True, True))
+api.save_settings(companies=[two[0], {**two[1], "new_items": 0}]); item("M-ONE", item_defaults=[{"company": "Testing Company"}]); ok("an unticked company does not get it", where("M-ONE") == (True, False))
+ok("ticks come back to the screen", {c["company"]: c["new_items"] for c in api.bootstrap()["companies"]} == {CO: 1, "Testing Company": 0, "Sample Studio": 1})
+fails("nothing ticked is refused", lambda: api.save_settings(companies=[{**c, "new_items": 0} for c in two]), "tick at least one")
+api.save_settings(companies=two); TALLY.open.remove("Testing Company"); n = len(sim.POPUPS); item("M-CLOSED"); ok("a closed company does not hold up the other", where("M-CLOSED") == (True, False) and "M-CLOSED" in live_sync.failed_names("Item") and "not in every Tally company yet" in str(sim.POPUPS[n:]), sim.POPUPS[n:])
+TALLY.open.append("Testing Company"); n = len(TALLY.requests); live_sync.push_item("M-CLOSED"); ok("after it is opened, only that one is asked", where("M-CLOSED") == (True, True) and "M-CLOSED" not in live_sync.failed_names("Item") and not any("NOVA" in q for q in TALLY.requests[n:]))
+api.save_settings({"items_everywhere": 0})
+
+# --- 2.3: a credit note starts with what its invoice holds in Tally
+def changed(name, qty, rate, taxes, off):
+    d = json.loads(sim.popup(name)); row = d["items"][0]; row.update(qty=qty, rate=rate, amount=qty * rate)
+    d["items"], d["subtotal"] = [row], qty * rate
+    for t, a in zip(d["taxes"], taxes): t["amount"] = a
+    return {**d, "round_off": off, "grand_total": qty * rate + sum(taxes) + off}
+def back(name, against, qty=2):
+    d = DB["Sales Invoice"][against]
+    invoice(name, sign=-1, return_against=against, party="CUST-0001", lines=(("SL001", qty, 1000, "Nos"),)); return live_sync.return_values(name)
+one = (("SL001", 2, 1000, "Nos"),)
+invoice("BACK-1", party="CUST-0001", lines=one); r = live_sync.push_configured_invoice(changed("BACK-1", 2, 500, (90, 90), 0)); ok("sent with 500 instead of 1000", r["ok"], r)
+r = back("BACK-C1", "BACK-1"); ok("the popup gets 500", r["live"] and r["rows"] == {"BACK-C1-i0": {"qty": 2, "rate": 500}} and r["exact"] == {"taxes": [90, 90], "round_off": 0}, r)
+el = V("BACK-1")["el"]; el.find("ALLINVENTORYENTRIES.LIST/AMOUNT").text = "800.00"; r = live_sync.return_values("BACK-C1"); ok("changed by hand in Tally: that value", r["live"] and r["rows"]["BACK-C1-i0"]["rate"] == 400, r); el.find("ALLINVENTORYENTRIES.LIST/AMOUNT").text = "1000.00"
+r = back("BACK-C2", "BACK-1", 1); ok("a part comes back: its own quantity, no fixed totals", r["rows"]["BACK-C2-i0"] == {"qty": 1, "rate": 500} and r["exact"] is None, r)
+TALLY.open.remove(T1); r = live_sync.return_values("BACK-C1"); TALLY.open.insert(0, T1); ok("company closed: the values that were sent, and why", r["found"] and not r["live"] and r["reason"] and r["rows"]["BACK-C1-i0"]["rate"] == 500 and r["exact"]["taxes"] == [90, 90], r)
+memory_row = json.loads(memory.STORE.hget(live_sync._VOUCHER_KEY, "BACK-1")); memory_row.pop("values"); memory.STORE.hset(live_sync._VOUCHER_KEY, "BACK-1", json.dumps(memory_row))
+TALLY.open.remove(T1); r = live_sync.return_values("BACK-C1"); TALLY.open.insert(0, T1); ok("sent by an older version: found in the activity", r["found"] and r["rows"]["BACK-C1-i0"]["rate"] == 500, r)
+invoice("BACK-2", party="CUST-0001", lines=one); r = back("BACK-C3", "BACK-2"); ok("invoice never sent: said so", r == {"invoice": "BACK-2", "found": False, "reason": "BACK-2 is not in Tally"}, r)
+invoice("BACK-3", party="CUST-0001", lines=one); TALLY.mode = "lose_reply"; live_sync.push_configured_invoice(changed("BACK-3", 2, 600, (108, 108), 0)); TALLY.mode = "ok"; memory.STORE.hdel(live_sync._PENDING_KEY, "BACK-3"); live_sync.check_lost_replies()
+TALLY.open.remove(T1); r = back("BACK-C4", "BACK-3"); TALLY.open.insert(0, T1); ok("found after a lost reply: its values are kept too", r["found"] and r["rows"]["BACK-C4-i0"]["rate"] == 600, r)
+api.save_settings({"return_from_tally": 0}); n = len(TALLY.requests); ok("switch off: ERPNext values, Tally is not asked", live_sync.return_values("BACK-C1") == {"off": True} and len(TALLY.requests) == n); api.save_settings({"return_from_tally": 1})
+ok("an ordinary invoice asks nothing", live_sync.return_values("BACK-1") == {})
+
+# --- 2.3: upgrade of a site that has settings already
+kept = {k: v for k, v in DB["SyncGenie Settings"]["SyncGenie Settings"].items()}; stored = {k: v for k, v in kept.items() if k != "return_from_tally"}
+frappe.db.get_singles_dict, frappe.db.set_single_value = lambda dt: stored, lambda dt, k, v: stored.update({k: v})
+install.new_switches(); ok("upgrade: credit note switch on", stored["return_from_tally"] == 1); stored["return_from_tally"] = "0"; install.new_switches(); ok("switched off stays off", stored["return_from_tally"] == "0")
+
 engine.clear_old_logs()
 ok("no unexpected errors", not sim.ERRORS, [e[1][-600:] for e in sim.ERRORS][:2])
 print(f"{good} passed, {bad} failed")

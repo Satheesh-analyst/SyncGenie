@@ -355,3 +355,11 @@ label.f { display: block; } label.f > span { display: block; font-size: 14px; fo
 }
 /* The short slides and fades always play, also where Windows has animation effects off. Only the shaking and pulsing stop there. */
 @media (prefers-reduced-motion: reduce) { .bell.ring svg, .bone { animation: none; } }
+
+/* tick list under a switch: which companies get new items */
+.ticks { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 0; padding: 0 18px 16px; border: 0; }
+.ticks[hidden] { display: none; }
+.ticks legend { padding: 0 0 8px; font-weight: 600; float: left; width: 100%; }
+.ticks label { display: flex; align-items: center; gap: 8px; min-height: 28px; cursor: pointer; }
+.ticks small { flex-basis: 100%; color: var(--muted); }
+.ticks input { width: 18px; height: 18px; accent-color: var(--accent); }

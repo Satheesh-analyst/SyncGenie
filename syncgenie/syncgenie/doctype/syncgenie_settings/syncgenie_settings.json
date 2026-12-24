@@ -27,6 +27,8 @@
   "sync_invoices",
   "rename_items",
   "customer_companies",
+  "items_everywhere",
+  "return_from_tally",
   "sb1",
   "companies",
   "sb2",
@@ -171,6 +173,18 @@
    "label": "A new customer goes to",
    "options": "All linked companies\nThe company of the customer's Lead",
    "default": "All linked companies"
+  },
+  {
+   "fieldname": "items_everywhere",
+   "fieldtype": "Check",
+   "label": "Create new items in several companies",
+   "default": "0"
+  },
+  {
+   "fieldname": "return_from_tally",
+   "fieldtype": "Check",
+   "label": "Credit note starts with the values in Tally",
+   "default": "1"
   },
   {
    "fieldname": "sb1",

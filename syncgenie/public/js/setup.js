@@ -11,7 +11,7 @@
   const sw = (a, on, label, extra = "") => `<input type="checkbox" role="switch" class="sw" data-ch="${a}" ${on ? "checked" : ""} aria-label="${esc(label)}" ${extra}>`;
   const SEND = { Save: "On save", Submit: "On submit", Manual: "Button only" };
   const BUILT_IN = [
-    ["sync_customers", "Customers", "Ledger with all addresses, phone numbers, bank accounts and GST details", "On save", '<circle cx="12" cy="8" r="3.600"/><path d="M4.800 20c.6-4 3.400-6 7.200-6s6.600 2 7.200 6"/>'],
+    ["sync_customers", "Customers", "Ledger with the customer's name, the customer ID as alias, and all addresses, phone numbers, bank accounts and GST details", "On save", '<circle cx="12" cy="8" r="3.600"/><path d="M4.800 20c.6-4 3.400-6 7.200-6s6.600 2 7.200 6"/>'],
     ["sync_items", "Items", "New items only: stock item with its unit, stock group and HSN code", "On creation", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>'],
     ["sync_invoices", "Sales invoices and credit notes", "With the figures confirmed in the Sync popup. Cancelled or deleted in ERPNext: done in Tally too", "Sync button", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>']];
 
@@ -60,7 +60,7 @@
         <div class="card" id="co_rows">${companyRows()}</div>
         <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wCompanies">Continue</button><button class="btn" data-act="wBack">Back</button></div>`,
       4: () => `<h2>Choose what to send</h2><p class="muted">You can change this at any time, and add purchases, payments and more later.</p>
-        <div class="card">${builtIn()}</div>${linked.length > 1 ? `<div class="card pad">${customerRule()}</div>` : ""}
+        <div class="card">${builtIn()}${itemRule()}</div>${linked.length > 1 ? `<div class="card pad">${customerRule()}</div>` : ""}
         <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wFinish">Start syncing</button><button class="btn" data-act="wBack">Back</button></div>` };
     page("", `<div class="wiz"><ol class="steps">${["Your Tally", "Connect", "Companies", "What to send"].map((t, n) => `<li class="${n < s ? "on" : ""}" ${n + 1 === s ? 'aria-current="step"' : ""}>${n + 1}. ${t}</li>`).join("")}</ol>${bodies[s]()}</div>`);
     document.body.classList.add("wizard");
@@ -89,7 +89,7 @@
     if (!D.companies.some(c => c.enabled && c.tally_company.trim())) return toast("Link at least one company to go on.", true);
     await saveCompanies(); W.step = 4; wizard();
   };
-  act.wFinish = async () => { await api("save_settings", { values: { ...pickSettings(), enabled: 1 } }); dirty = false; W = { step: 1 }; history.replaceState(null, "", "#overview"); await window.Tally.restart(); toast("SyncGenie is ready"); };
+  act.wFinish = async () => { await api("save_settings", { values: { ...pickSettings(), enabled: 1 }, companies: D.companies }); dirty = false; W = { step: 1 }; history.replaceState(null, "", "#overview"); await window.Tally.restart(); toast("SyncGenie is ready"); };
 
   /* ---------------------------------------------------------------- connection */
   let T = null;           // last connection check
@@ -103,12 +103,39 @@
   const customerRule = () => `<label class="f"><span>A new customer goes to</span><select data-ch="coreRule">${["All linked companies", "The company of the customer's Lead"].map(o => `<option ${D.settings.customer_companies === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>
     <small>With "Lead", a customer without a Lead is not sent. An invoice never creates a customer: save the customer first.</small></label>`;
   const renameRule = () => `<div class="li"><div class="grow"><div class="t">Rename items in Tally too</div><div class="small">When an item gets a new name in ERPNext, its stock item is renamed. Off: Tally gets a second stock item.</div></div>${sw("core", D.settings.rename_items, "Rename items in Tally too", 'data-key="rename_items"')}</div>`;
-  const pickSettings = () => Object.fromEntries(["sync_customers", "sync_items", "sync_invoices", "customer_companies"].map(k => [k, D.settings[k]]));
+  // Which companies get a new item
+  const itemRule = () => {
+    const linked = D.companies.filter(c => c.enabled && c.tally_company);
+    if (linked.length < 2 && !D.settings.items_everywhere) return "";
+    return `<div class="li"><div class="grow"><div class="t">Create new items in several companies</div><div class="small">On: every company ticked here gets each new item. Off: only the company of the item.</div></div>${sw("itemsMany", D.settings.items_everywhere, "Create new items in several companies")}</div>
+      <fieldset class="ticks" id="item_cos" ${D.settings.items_everywhere ? "" : "hidden"}><legend>New items go to</legend>${linked.map(c => `<label><input type="checkbox" data-ch="itemCo" data-co="${esc(c.company)}" ${c.new_items ? "checked" : ""}> ${esc(c.company)}</label>`).join("")}
+        <small>A company that is closed in Tally gets the item after you open it.</small></fieldset>`;
+  };
+  const returnRule = () => `<div class="li"><div class="grow"><div class="t">Credit note starts with the values in Tally</div><div class="small">The Sync popup shows the quantity, rate, taxes and round off that the sales invoice has in Tally now. Off: the ERPNext values.</div></div>${sw("core", D.settings.return_from_tally, "Credit note starts with the values in Tally", 'data-key="return_from_tally"')}</div>`;
+  const pickSettings = () => Object.fromEntries(["sync_customers", "sync_items", "sync_invoices", "customer_companies", "items_everywhere"].map(k => [k, D.settings[k]]));
   const inWizard = () => document.body.classList.contains("wizard");
   change.core = async el => {
     D.settings[el.dataset.key] = el.checked ? 1 : 0;
     if (inWizard()) return;
     try { await api("save_settings", { values: { [el.dataset.key]: el.checked ? 1 : 0 } }); toast(el.checked ? "Switched on" : "Switched off"); } catch (e) { el.checked = !el.checked; throw e; }
+  };
+  change.itemsMany = async el => {
+    const on = el.checked ? 1 : 0, before = D.companies.map(c => c.new_items);
+    if (on && !D.companies.some(c => c.enabled && c.tally_company && c.new_items)) D.companies.forEach(c => { c.new_items = 1; });
+    D.settings.items_everywhere = on;
+    if (!inWizard()) {
+      try { await api("save_settings", { values: { items_everywhere: on }, companies: D.companies }); toast(on ? "Switched on" : "Switched off"); }
+      catch (e) { D.settings.items_everywhere = on ? 0 : 1; D.companies.forEach((c, i) => { c.new_items = before[i]; }); el.checked = !on; throw e; }
+    }
+    $("#item_cos").hidden = !on;
+    for (const box of $("#item_cos").querySelectorAll("input")) box.checked = !!D.companies.find(c => c.company === box.dataset.co).new_items;
+  };
+  change.itemCo = async el => {
+    const c = D.companies.find(x => x.company === el.dataset.co);
+    c.new_items = el.checked ? 1 : 0;
+    if (!D.companies.some(x => x.enabled && x.tally_company && x.new_items)) { c.new_items = 1; el.checked = true; return toast("Keep at least one company ticked, or switch this off.", true); }
+    if (inWizard()) return;
+    try { await api("save_settings", { companies: D.companies }); toast("Saved"); } catch (e) { c.new_items = el.checked ? 0 : 1; el.checked = !el.checked; throw e; }
   };
   change.coreRule = async el => { D.settings.customer_companies = el.value; if (!inWizard()) { await api("save_settings", { values: { customer_companies: el.value } }); toast("Saved"); } };
   const mapRow = m => `<div class="li"><div class="grow"><a class="t" href="#documents/${encodeURIComponent(m.name)}">${esc(m.title)}</a>
@@ -135,7 +162,7 @@
     await reload();
     const groups = ["Accounting", "Stock", "Orders"], more = D.templates.some(t => !D.mappings.some(m => m.template === t.key));
     page("documents", head("Documents", "Choose what goes to Tally.", `<a class="btn" href="#documents/new">New mapping</a>`) +
-      `<section class="card"><header><h2>Built in</h2><span class="muted small">Ready to use, nothing to map</span></header>${builtIn()}${renameRule()}<div class="pad" style="border-top:1px solid var(--line)">${customerRule()}</div></section>
+      `<section class="card"><header><h2>Built in</h2><span class="muted small">Ready to use, nothing to map</span></header>${builtIn()}${itemRule()}${renameRule()}${returnRule()}<div class="pad" style="border-top:1px solid var(--line)">${customerRule()}</div></section>
       <section class="card"><header><h2>More documents</h2><span class="muted small">Beta: try each one on a sample company first</span></header>
         ${D.mappings.length ? "" : '<div class="empty_card">Purchases, payments, journals, stock and your own document types can go to Tally too.</div>'}
         ${groups.map(g => { const r = D.mappings.filter(m => m.group === g); return r.length ? `<div class="grp" style="padding:16px 18px 4px">${g}</div>${r.map(mapRow).join("")}` : ""; }).join("")}

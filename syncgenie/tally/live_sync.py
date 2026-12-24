@@ -43,6 +43,8 @@ DEFAULTS = {
     # 1 = also send automatically on submit (old behaviour).
     "tally_invoice_auto_sync": 0,
     "tally_rename_items": 1,
+    # The popup of a credit note starts with the figures its sales invoice holds in Tally
+    "tally_return_values": 1,
     # Which Tally companies get a customer: "lead" = the company of the customer's Lead, "all" = every linked company
     "tally_customer_rule": "lead",
 }
@@ -260,7 +262,7 @@ def post(xml):
             url,
             data=xml.encode("utf-8"),
             headers={"Content-Type": "text/xml; charset=utf-8"},
-            timeout=int(conf("tally_timeout")),
+            timeout=getattr(_turn, "timeout", None) or int(conf("tally_timeout")),
         )
     except requests.exceptions.Timeout as e:
         error = TallyError(
@@ -573,7 +575,8 @@ def run(doctype, name):
             frappe.publish_realtime(
                 "msgprint",
                 {"title": "Not sent to Tally", "indicator": "red",
-                 "message": f"{doctype} <b>{escape_html(name)}</b> is saved in ERPNext but was not sent to Tally."
+                 "message": f"{doctype} <b>{escape_html(name)}</b> is saved in ERPNext but "
+                            f"{'is not in every Tally company yet' if result.get('done') else 'was not sent to Tally'}."
                             f"<br><br>{escape_html(result['company_error'])}"},
                 user=frappe.session.user,
             )
@@ -699,26 +702,84 @@ def _push_customer(customer, companies=None):
     return {"ok": not failed, "companies": results, "company_error": company_error}
 
 
-def upsert_customer_ledger(doc, company, have=None):
-    have = have if have is not None else fetch_names("Ledger", company)
-    exists = doc.name.lower() in have
-    body = customer_ledger_xml(doc, alter=exists)
+def _unique(names):
+    """Without repeats (Tally ignores capitals); the first one stays first, because it is the ledger's name."""
+    out = {}
+    for name in names:
+        out.setdefault(name.lower(), name)
+    return list(out.values())
+
+
+def fetch_ledgers(company):
+    """{ledger name in lower case: [name, alias, ...]} of a Tally company."""
+    text = post(
+        "<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>"
+        "<TYPE>Collection</TYPE><ID>TSLedgerNames</ID></HEADER><BODY><DESC>"
+        f"<STATICVARIABLES><SVCURRENTCOMPANY>{esc(company)}</SVCURRENTCOMPANY>"
+        "<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>"
+        '<TDL><TDLMESSAGE><COLLECTION NAME="TSLedgerNames" ISMODIFY="No"><TYPE>Ledger</TYPE>'
+        "<FETCH>Name, LanguageName</FETCH></COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>"
+    )
+    if "<LINEERROR>" in text:
+        raise TallyError(f"Tally could not list the ledgers: {parse_import_response(text).get('error')}", None, text)
+    ledgers = {}
+    for el in ET.fromstring(_clean(text)).iter("LEDGER"):
+        name = (el.get("NAME") or el.findtext("NAME") or "").strip()
+        if name:
+            others = [(n.text or "").strip() for n in el.findall("LANGUAGENAME.LIST/NAME.LIST/NAME")]
+            ledgers[name.lower()] = [name] + [o for o in dict.fromkeys(others) if o and o.lower() != name.lower()]
+    return ledgers
+
+
+def customer_ledger(customer, ledgers):
+    """The Tally name of a customer's ledger: the one with the customer's ID as alias, else as name. None = not there."""
+    key = customer.lower()
+    for names in ledgers.values():
+        if key in [n.lower() for n in names[1:]]:
+            return names[0]
+    names = ledgers.get(key)
+    if names and not any(frappe.db.exists("Customer", alias) for alias in names[1:]):
+        return names[0]  # an alias that is another customer's ID: that customer's ledger, not this one's
+    return None
+
+
+def ledger_names(doc, ledgers, current=None):
+    """[name, alias, ...] for the ledger: Name = Customer Name, alias = customer ID. A ledger that is already there
+    (current) gets them too. When the Customer Name belongs to another ledger or customer, the ledger keeps its
+    name, and a new one is named by the ID, which is always unique."""
+    own = ledgers.get((current or "").lower(), [])
+    taken = {n.lower() for names in ledgers.values() if names is not own for n in names}
+    name = " ".join((doc.get("customer_name") or "").split()) or doc.name
+    if name.lower() != doc.name.lower() and (name.lower() in taken or frappe.db.exists("Customer", name)):
+        name = current or doc.name
+    if name.lower() in taken:
+        raise TallyError(f"The ledger '{name}' in Tally belongs to another customer. "
+                         "Nothing was created or changed. Rename one of the two customers.")
+    return _unique([name, doc.name, *own[1:]])
+
+
+def upsert_customer_ledger(doc, company):
+    ledgers = fetch_ledgers(company)
+    ledger = customer_ledger(doc.name, ledgers)
+    exists = bool(ledger)
+    names = ledger_names(doc, ledgers, ledger)
+    body = customer_ledger_xml(doc, alter=exists, names=names, current=ledger)
+    ledger = names[0]
     result, xml, text = import_masters(body, company)
     if not result["ok"]:
         raise TallyError(result["error"], xml, text)
     # Read it back: only call it a success if the ledger is really in that Tally company.
-    if doc.name.lower() not in fetch_names("Ledger", company):
+    if (customer_ledger(doc.name, fetch_ledgers(company)) or "").lower() != ledger.lower():
         raise TallyError(
-            f"Tally replied OK but ledger '{doc.name}' is not in company '{company}'.", xml, text
+            f"Tally replied OK but ledger '{ledger}' of customer '{doc.name}' is not in company '{company}'.", xml, text
         )
-    have.add(doc.name.lower())
     # Label from what Tally actually did (a near-simultaneous save can turn a create into an alter).
     action = "created" if result.get("created") else "altered" if result.get("altered") else ("altered" if exists else "created")
     log_sync(
         "Customer", doc.name, company, "Success", action,
-        f"Ledger '{doc.name}' {action} in '{company}' and verified in Tally.", xml, text,
+        f"Ledger '{ledger}'{'' if ledger.lower() == doc.name.lower() else f' (alias {doc.name!r})'} {action} in '{company}' and verified in Tally.", xml, text,
     )
-    _check_details(doc, company)
+    _check_details(doc, company, ledger)
     return action
 
 
@@ -745,11 +806,15 @@ def rename_customer(old, new, merge=False):
             company = resolve_open(company, open_now)
         except TallyError:
             continue
-        have = fetch_names("Ledger", company)
-        if old.lower() in have and new.lower() not in have:
+        ledgers = fetch_ledgers(company)
+        ledger = customer_ledger(old, ledgers)
+        taken = {n.lower() for names in ledgers.values() for n in names} - {n.lower() for n in ledgers.get((ledger or "").lower(), [])}
+        if ledger and new.lower() not in taken:
+            # the ID is the ledger's name or its alias: change it where it stands
+            names = _unique(new if n.lower() == old.lower() else n for n in ledgers[ledger.lower()])
             body = (
-                f'<LEDGER NAME="{esc(old)}" ACTION="Alter">'
-                f'<NAME.LIST TYPE="String"><NAME>{esc(new)}</NAME></NAME.LIST>'
+                f'<LEDGER NAME="{esc(ledger)}" ACTION="Alter">'
+                f'<NAME.LIST TYPE="String">{"".join(f"<NAME>{esc(n)}</NAME>" for n in names)}</NAME.LIST>'
                 "</LEDGER>"
             )
             result, xml, text = import_masters(body, company)
@@ -872,13 +937,14 @@ def _read_ledger(name, company):
 
 @frappe.whitelist()
 def read_ledger(name, company):
-    """What Tally holds for one ledger. company = the start of the Tally company name. Reads only.
+    """What Tally holds for one ledger (its name, or the ID of a customer). company = the start of the Tally company name. Reads only.
     bench --site <site> execute syncgenie.tally.live_sync.read_ledger --args "['<customer>', '<Tally company>']" """
     frappe.only_for("System Manager")
-    return _read_ledger(name, resolve_open(company, list_open_companies()))
+    company = resolve_open(company, list_open_companies())
+    return _read_ledger(customer_ledger(name, fetch_ledgers(company)) or name, company)
 
 
-def _check_details(doc, company):
+def _check_details(doc, company, ledger):
     """Tally answers "altered" even when it ignores a detail. Read the ledger back and log what is not in it,
     with Tally's own XML. Only a note: the ledger itself is there, so the sync stays a success."""
     try:
@@ -888,8 +954,8 @@ def _check_details(doc, company):
         wanted += [(f"Address {a.name}", (_address_lines(a) or [""])[0]) for a in addresses]
         wanted += [(f"Phone of {n['name']}", n["number"]) for n in numbers]
         wanted += [(f"Bank account {b['bank'] or ''}".strip(), b["number"]) for b in banks]
-        text = _read_ledger(doc.name, company)
-        if doc.name.casefold() not in html.unescape(text).casefold():
+        text = _read_ledger(ledger, company)
+        if ledger.casefold() not in html.unescape(text).casefold():
             return
         stored = html.unescape(text).casefold()
         ignored = [f"{label}: {value}" for label, value in wanted if value and str(value).strip().casefold() not in stored]
@@ -985,7 +1051,10 @@ def _tag(tag, value):
     return f"<{tag}>{esc(value)}</{tag}>" if value else ""
 
 
-def customer_ledger_xml(doc, alter=False):
+def customer_ledger_xml(doc, alter=False, names=None, current=None):
+    """names = [ledger name, alias, ...]; current = the name the ledger has in Tally now"""
+    names = _unique(names or [doc.get("customer_name") or doc.name, doc.name])
+    name_list = "".join(f"<NAME>{esc(n)}</NAME>" for n in names)
     addresses = customer_addresses(doc)
     d = customer_details(doc, addresses)
     people, numbers = customer_contacts(doc)
@@ -997,8 +1066,8 @@ def customer_ledger_xml(doc, alter=False):
         else ""
     )
     parts = [
-        f'<LEDGER NAME="{esc(doc.name)}" ACTION="{action}">',
-        f'<NAME.LIST TYPE="String"><NAME>{esc(doc.name)}</NAME></NAME.LIST>',
+        f'<LEDGER NAME="{esc(current or names[0])}" ACTION="{action}">',
+        f'<NAME.LIST TYPE="String">{name_list}</NAME.LIST>',
         "" if alter else f"<PARENT>{esc(conf('tally_customer_group'))}</PARENT>",
         "<ISBILLWISEON>Yes</ISBILLWISEON><AFFECTSSTOCK>No</AFFECTSSTOCK>",
         _tag("INCOMETAXNUMBER", d["pan"]),
@@ -1045,6 +1114,9 @@ customer_payload = customer_ledger_xml
 
 # ================================================================ 2. ITEM  ->  Stock Item (create only)
 
+_ITEM_LEFT_KEY = "tally_sync_item_left"  # item -> the companies that still miss it, so a retry asks only those
+
+
 def item_erp_companies(doc):
     companies = [row.company for row in (doc.get("item_defaults") or []) if row.get("company")]
     if not companies:
@@ -1054,18 +1126,27 @@ def item_erp_companies(doc):
 
 
 def item_tally_companies(doc):
-    return matched_companies(item_erp_companies(doc))
+    """The companies ticked under Documents when a new item goes to several; else the company of the item."""
+    several = conf("tally_item_companies")
+    if several is None:
+        return matched_companies(item_erp_companies(doc))
+    if not several:
+        raise _company_error("New items go to several companies, but no linked company is ticked. Tick them on the Documents page of SyncGenie.")
+    return matched_companies(several)
 
 
 @_in_turn
 def push_item(item_code):
-    """Create the Stock Item in the Tally company matched to the item. One that is already there is not changed."""
+    """Create the Stock Item in its Tally company, or in every ticked one. Where it is already there, it is not changed.
+    A company that is closed does not hold up the others: it gets the item later, from retry_failed."""
     doc = frappe.get_doc("Item", item_code)
     previous = last_error("Item", item_code)
     try:
         targets = item_tally_companies(doc)
         if not targets:
             return {"ok": True, "skipped": "no matching Tally company for this item's company"}
+        left = json.loads(_text(_cache().hget(_ITEM_LEFT_KEY, item_code)) or "[]")
+        targets = [t for t in targets if t in left] or targets
         open_now = list_open_companies()
     except Exception as e:
         set_status("Item", item_code, "Failed", str(e))
@@ -1073,27 +1154,35 @@ def push_item(item_code):
         return {"ok": False, "error": str(e), "fatal": getattr(e, "fatal", False),
                 "company_error": str(e) if getattr(e, "company_error", False) else None}
 
-    results, errors = {}, []
-    for company in targets:
+    results, errors, left = {}, [], []
+    for target in targets:
+        company = target
         try:
-            company = resolve_open(company, open_now)
+            company = resolve_open(target, open_now)
             results[company] = create_item(doc, company)
         except Exception as e:
             results[company] = f"failed: {e}"
             errors.append(e)
+            left.append(target)
 
     if errors:
         message = "; ".join(f"{c}: {r[len('failed: '):]}" for c, r in results.items() if r.startswith("failed"))
         set_status("Item", item_code, "Failed", message)
+        _cache().hset(_ITEM_LEFT_KEY, item_code, json.dumps(left))
         first = errors[0]
         log_failure(f"Tally sync failed: Item {item_code}",
                     TallyError(message, getattr(first, "xml", None), getattr(first, "response", None)),
                     previous, "Item", item_code)
     else:
         set_status("Item", item_code, "Synced")
+        _cache().hdel(_ITEM_LEFT_KEY, item_code)
     fatal = bool(errors) and all(getattr(e, "fatal", False) for e in errors) and len(errors) == len(targets)
     company_error = next((str(e) for e in errors if getattr(e, "company_error", False)), None)
-    return {"ok": not errors, "companies": results, "fatal": fatal, "company_error": company_error}
+    done = [c for c, r in results.items() if not r.startswith("failed")]
+    if company_error and (done or len(left) > 1):
+        company_error = (f"In Tally now: {', '.join(done) or 'none'}. Still missing in: {', '.join(left)}. "
+                         "It is created there by itself after the company is opened in Tally (checked every 10 minutes).")
+    return {"ok": not errors, "companies": results, "fatal": fatal, "company_error": company_error, "done": done}
 
 
 # Items renamed in ERPNext: new name -> the names it had. A company that was closed at that moment still has the old name;
@@ -1371,7 +1460,7 @@ def required_ledgers(lines):
 
 def check_invoice_masters(doc, company, lines):
     """Check that the mapped ledgers and the customer are in Tally. Creates nothing. Returns the party ledger name."""
-    have = fetch_names("Ledger", company)
+    have = fetch_ledgers(company)
 
     missing = [f"'{l}' ({purpose}, from '{a}')" for l, a, purpose in required_ledgers(lines) if l.lower() not in have]
     if missing:
@@ -1384,11 +1473,12 @@ def check_invoice_masters(doc, company, lines):
     if vtype.lower() not in fetch_names("VoucherType", company):
         raise _waits(TallyError(f"Voucher type '{vtype}' does not exist in Tally company '{company}'."), person=True)
 
-    if doc.customer.lower() not in have:
+    party = customer_ledger(doc.customer, have)
+    if not party:
         error = TallyError(_customer_not_there(doc, company))
         error.no_customer = True
         raise error
-    return doc.customer
+    return party
 
 
 def _customer_not_there(doc, company):
@@ -1578,7 +1668,7 @@ def _push_configured(doc, data, from_queue=False):
             create_item(frappe.get_doc("Item", code), company)  # create if missing
         xml = sales_invoice_payload(doc, company, party, lines)
         attempted = True
-        _cache().hset(_UNSURE_KEY, name, json.dumps({"total": lines["total"], "by": frappe.session.user}))
+        _cache().hset(_UNSURE_KEY, name, json.dumps({"total": lines["total"], "by": frappe.session.user, "values": _values(data)}))
         frappe.db.commit()  # known even if this process stops before Tally answers
         try:
             text = post(xml)
@@ -1595,7 +1685,7 @@ def _push_configured(doc, data, from_queue=False):
 
         voucher_id = str(result.get("lastvchid") or "")
         _mark_sent(name, voucher_id)
-        _remember_voucher(name, company=company, voucher_id=voucher_id, cancelled=False, missing=False, **_sent_now(lines["total"]))
+        _remember_voucher(name, company=company, voucher_id=voucher_id, cancelled=False, missing=False, values=_values(data), **_sent_now(lines["total"]))
         frappe.db.commit()
         _pending_remove(name)
         set_status("Sales Invoice", name, "Synced")
@@ -1719,7 +1809,7 @@ def _after_lost_reply(doc, company):
         return None  # it never arrived: send it now
     unsure = json.loads(unsure)
     _mark_sent(doc.name, voucher["id"])
-    _remember_voucher(doc.name, company=company, voucher_id=voucher["id"], cancelled=voucher["cancelled"], missing=False,
+    _remember_voucher(doc.name, company=company, voucher_id=voucher["id"], cancelled=voucher["cancelled"], missing=False, values=unsure.get("values"),
                       **_sent_now(unsure.get("total"), unsure.get("by")))
     _cache().hdel(_UNSURE_KEY, doc.name)
     _pending_remove(doc.name)
@@ -2146,6 +2236,151 @@ def _choice_key(name):
     key = f"tally_sync_delete::{frappe.session.user}::{name}"
     cache = _cache()
     return cache.make_key(key) if hasattr(cache, "make_key") else key
+
+
+def _values(data):
+    """The confirmed popup figures, as kept with the invoice: {items: {row: [qty, rate]}, taxes: {row: amount} or None, round_off}."""
+    return {"items": {i["row_id"]: [abs(flt(i["qty"])), abs(flt(i["rate"]))] for i in data["items"]},
+            "taxes": {t["row_id"]: flt(t["amount"]) for t in data.get("taxes") or []} if data.get("apply_taxes") else None,
+            "round_off": flt(data.get("round_off"))}
+
+
+def sent_values(doc):
+    """What was sent to Tally for this invoice: {items: {row name: [qty, rate]}, taxes: [amount, ...] or None, round_off}, or None.
+    Invoices sent before version 2.3 have it in their activity only."""
+    memory, waiting = voucher_memory(doc.name), _text(_cache().hget(_PENDING_KEY, doc.name))
+    sent = _values(json.loads(waiting)) if waiting else (memory or {}).get("values")
+    if not sent and memory:
+        for details in frappe.get_all("SyncGenie Activity", filters={"document": doc.name, "action": "created"}, pluck="details", order_by="time desc"):
+            found = re.search(r"^Payload: (\{.*\})$", details or "", re.M)
+            if found and "taxes" in json.loads(found.group(1)):
+                sent = _values(json.loads(found.group(1)))
+                break
+    if not sent:
+        return None
+    return {**sent, "taxes": None if sent["taxes"] is None else [flt(sent["taxes"].get(t.name)) for t in doc.get("taxes") or []] or None}
+
+
+def tally_values(doc):
+    """What this invoice holds in Tally now, also when it was changed there by hand. Same form as sent_values. Reads only.
+    whole = False: something in the voucher is not from this invoice, so its totals are not used for a credit note."""
+    memory = voucher_memory(doc.name)
+    if not memory or memory.get("missing"):
+        raise TallyError(f"{doc.name} is not in Tally")
+    company = memory.get("company")
+    if not company:
+        company = resolve_open(get_company(doc.company), list_open_companies())
+    elif company not in list_open_companies():
+        raise TallyError(f"company '{company}' is not open in Tally")
+    voucher = _find_voucher(doc, company, memory)
+    if not voucher or voucher["cancelled"]:
+        raise TallyError(f"{doc.name} is {'cancelled' if voucher else 'not there any more'} in Tally")
+
+    day = voucher["date"] if re.fullmatch(r"\d{8}", voucher["date"]) else getdate(doc.posting_date).strftime("%Y%m%d")
+    text = post(
+        "<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST>"
+        "<TYPE>Collection</TYPE><ID>TSVoucherValues</ID></HEADER><BODY><DESC>"
+        f"<STATICVARIABLES><SVCURRENTCOMPANY>{esc(company)}</SVCURRENTCOMPANY>"
+        f'<SVFROMDATE TYPE="Date">{day}</SVFROMDATE><SVTODATE TYPE="Date">{day}</SVTODATE>'
+        "<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>"
+        '<TDL><TDLMESSAGE><COLLECTION NAME="TSVoucherValues" ISMODIFY="No"><TYPE>Voucher</TYPE>'
+        "<FETCH>MasterID, AllInventoryEntries, LedgerEntries, AllLedgerEntries</FETCH>"
+        f'<FILTERS>TSThisVoucher</FILTERS></COLLECTION><SYSTEM TYPE="Formulae" NAME="TSThisVoucher">$MasterID = {int(voucher["id"])}</SYSTEM>'
+        "</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>"
+    )
+
+    def lists(el, *tags):  # Tally can give the same lines under two names: use one
+        return next((found for found in (el.findall(tag) for tag in tags) if found), [])
+
+    def number(el, tag):  # "-500.00", " 2.50 Nos"
+        found = re.match(r"\s*(-?[\d,]*\.?\d+)", el.findtext(tag) or "")
+        return float(found.group(1).replace(",", "")) if found else 0.0
+
+    try:
+        # by its ID: Tally's reply starts with a statistics block that has a <VOUCHER> tag too
+        el = next((v for v in ET.fromstring(_clean(text)).iter("VOUCHER") if (v.findtext("MASTERID") or "").strip() == voucher["id"]), None)
+    except ET.ParseError:
+        el = None
+    lines = [] if el is None else [
+        {"item": (x.findtext("STOCKITEMNAME") or "").strip().casefold(), "qty": abs(number(x, "BILLEDQTY") or number(x, "ACTUALQTY")), "amount": abs(number(x, "AMOUNT"))}
+        for x in lists(el, "ALLINVENTORYENTRIES.LIST", "INVENTORYENTRIES.LIST")]
+    items, whole = {}, True
+    for row in doc.items:
+        line = next((x for x in lines if x["item"] == row.item_code.casefold()), None)
+        qty = round(line["qty"] / (flt(row.conversion_factor) or 1), 3) if line else 0
+        if not qty:
+            whole = False
+            continue
+        lines.remove(line)
+        items[row.name] = (qty, round(line["amount"] / qty, 2))
+        whole = whole and abs(items[row.name][1] * qty - line["amount"]) < 0.0051
+    if not items:
+        _log(f"Tally sync note: Sales Invoice {doc.name}", _details("Tally's reply has no items of this invoice.", None, text[:50000]), reference_doctype="Sales Invoice", reference_name=doc.name)
+        frappe.db.commit()
+        raise TallyError(f"Tally did not give the items of {doc.name}")
+
+    ledgers = [[(x.findtext("LEDGERNAME") or "").strip().casefold(), number(x, "AMOUNT")]
+               for x in lists(el, "LEDGERENTRIES.LIST", "ALLLEDGERENTRIES.LIST") if (x.findtext("ISPARTYLEDGER") or "").strip() != "Yes"]
+    party = (el.findtext("PARTYLEDGERNAME") or "").strip().casefold()
+    ledgers = [x for x in ledgers if not party or x[0] != party]
+
+    def take(name):
+        found = next((x for x in ledgers if x[0] == name.casefold()), None)
+        if found:
+            ledgers.remove(found)
+        return found and round(found[1], 2)
+
+    taxes = [take(ledger_for_account(t.account_head, doc.company)) for t in doc.get("taxes") or []]
+    round_off = take(conf("tally_round_off_ledger")) or 0
+    return {"items": items, "taxes": [t or 0 for t in taxes] if any(taxes) else None, "round_off": round_off,
+            "whole": whole and not lines and not ledgers}
+
+
+@frappe.whitelist()
+def return_values(credit_note):
+    """For the popup of a credit note: the figures its sales invoice holds in Tally now, not the ones in ERPNext. When Tally
+    cannot be read, the figures that were sent. The user is told which of the two it is (live, reason).
+    rows: {credit note row: {qty, rate}}. A row returned completely gets the quantity that was sent; a part keeps its own.
+    exact: {taxes, round_off} when the whole invoice is returned, so that the credit note is equal to the invoice."""
+    doc = frappe.get_doc("Sales Invoice", credit_note)
+    frappe.has_permission("Sales Invoice", "read", doc=doc, throw=True)
+    if not cint(conf("tally_return_values")):
+        return {"off": True}  # the popup starts with the ERPNext figures
+    against = doc.get("return_against")
+    if not doc.get("is_return") or not against or not frappe.db.exists("Sales Invoice", against):
+        return {}
+    invoice = frappe.get_doc("Sales Invoice", against)
+    sent, reason = None, ""
+    try:
+        if not enabled("invoices"):
+            raise TallyError("invoice sync is switched off")
+        _turn.timeout = 10  # somebody is waiting for the popup
+        sent = tally_values(invoice)
+    except Exception as e:
+        reason = str(e) if isinstance(e, TallyError) else f"{type(e).__name__}: {e}"
+    finally:
+        _turn.timeout = None
+    live = bool(sent)
+    sent = sent or sent_values(invoice)
+    if not sent:
+        return {"invoice": against, "found": False, "reason": reason}
+    sold, rows, complete = {row.name: row for row in invoice.items}, {}, []
+    for row in doc.items:
+        origin = sold.get(row.get("sales_invoice_item"))
+        if not origin:  # the link is empty: only when the item is in the invoice once
+            same = [s for s in invoice.items if s.item_code == row.item_code]
+            origin = same[0] if len(same) == 1 else None
+        if not origin or origin.item_code != row.item_code or (origin.get("uom") or "") != (row.get("uom") or "") or origin.name not in sent["items"]:
+            continue
+        qty, rate = sent["items"][origin.name]
+        whole = abs(flt(row.qty)) == abs(flt(origin.qty))
+        rows[row.name] = {"qty": qty if whole else min(abs(flt(row.qty)), qty), "rate": rate}
+        if whole:
+            complete.append(origin.name)
+    heads = lambda d: [t.account_head for t in d.get("taxes") or []]
+    all_back = sent.get("whole", True) and sorted(complete) == sorted(sent["items"]) and len(rows) == len(doc.items) and heads(doc) == heads(invoice)
+    return {"invoice": against, "found": True, "live": live, "reason": reason, "rows": rows, "apply_taxes": sent["taxes"] is not None,
+            "exact": {"taxes": sent["taxes"] or [], "round_off": sent["round_off"]} if all_back else None}
 
 
 @frappe.whitelist()
