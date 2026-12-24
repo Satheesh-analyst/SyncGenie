@@ -213,7 +213,11 @@ def test_connection():
         same = {_without_year(n) for n in names if _base(n).casefold() == _base(c).casefold()}
         if len(same) == 1:
             suggestions[c] = same.pop()
-    return {"ok": True, "open": names, "suggestions": suggestions}
+    # What the user chooses from: the full name as Tally shows it, saved without the year so that next year's books are found too.
+    # Two books that differ only in the year keep their full names.
+    short = [_without_year(n) for n in names]
+    choices = [{"label": n, "value": s if short.count(s) == 1 else n} for n, s in zip(names, short)]
+    return {"ok": True, "open": names, "suggestions": suggestions, "choices": choices}
 
 
 @frappe.whitelist(methods=["POST"])

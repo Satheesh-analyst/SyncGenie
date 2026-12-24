@@ -53,8 +53,8 @@
         <div class="card pad"><label class="f"><span>Tally address</span><input type="text" id="w-url" value="${esc(D.settings.tally_url || "http://")}" placeholder="http://100.64.0.5:9000"><small>The address of the Tally computer and the port, usually 9000.</small></label></div>
         ${W.error ? `<div class="note bad" style="margin:16px 0 0"><strong>${esc(W.error.title)}</strong><br>${esc(W.error.message)}<br><button class="btn link" type="button" data-act="helpPart" data-part="${W.error.guide}">Show me how to fix it</button></div>` : ""}
         <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wConnect">Connect</button><button class="btn" data-act="helpPart" data-part="choose">How do I connect my Tally computer?</button></div>`,
-      2: () => `<h2>Link your companies</h2><p class="muted">Each ERPNext company goes only to the Tally company you name here. Leave the year out, so next year's books are found too.</p>
-        <div class="card">${companyRows()}</div>
+      2: () => `<h2>Link your companies</h2><p class="muted">These are the companies of this ERPNext site. Choose the Tally company for each one. A company that is not linked sends nothing.</p>
+        <div class="card" id="co_rows">${companyRows()}</div>
         <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wCompanies">Continue</button><button class="btn" data-act="wBack">Back</button></div>`,
       3: () => `<h2>Choose what to send</h2><p class="muted">You can change this at any time, and add purchases, payments and more later.</p>
         <div class="card">${builtIn()}</div>${linked.length > 1 ? `<div class="card pad">${customerRule()}</div>` : ""}
@@ -103,10 +103,6 @@
       ${m.tested ? "" : '<span class="tag warn" title="Tried with a simulated Tally only. Test it on a sample company first.">Beta</span>'}
       <span class="muted small">${SEND[m.send_on]}</span>
       <a class="btn" href="#documents/${encodeURIComponent(m.name)}">Edit</a>${sw("toggle", m.enabled, `Sync ${m.title}`, `data-name="${esc(m.name)}"`)}</div>`;
-  act.check = async () => {
-    const ok = await checkTally(), el = $("#conn");
-    if (el) el.innerHTML = `<div class="note ${ok ? "ok" : "bad"}">${ok ? `Connected. Open in Tally: ${esc(T.open.join(", ") || "no company")}` : esc(T.message)}</div>`;
-  };
   change.toggle = async el => {
     try { D.mappings = await api("toggle_mapping", { name: el.dataset.name, enabled: el.checked ? 1 : 0 }); toast(el.checked ? "Switched on" : "Switched off"); }
     catch (e) { el.checked = !el.checked; throw e; }
@@ -362,20 +358,38 @@
   };
 
   /* ---------------------------------------------------------------- companies */
-  function companyRows() {
-    return D.companies.map((c, i) => `<div class="li" style="flex-wrap:wrap"><div style="flex:1 1 170px"><span class="t">${esc(c.company)}</span><div class="muted small">${esc(c.abbr)}</div></div>
-      <input type="text" style="flex:1 1 200px;width:auto" data-ch="coName" data-i="${i}" list="open" value="${esc(c.tally_company)}" placeholder="Start of the Tally company name" aria-label="Tally company for ${esc(c.company)}">${sw("coOn", c.enabled, `Link ${c.company}`, `data-i="${i}"`)}</div>`).join("") +
-      `<datalist id="open">${(T?.open || []).map(n => `<option value="${esc(n)}">`).join("")}</datalist>`;
+  // The same rule as the server: "ABC PVT LTD" also means "ABC PVT LTD - FY 2027-28"
+  const starts = (full, base) => { const [f, b] = [full, base].map(x => x.trim().replace(/\s+/g, " ").toLowerCase()); return b && f.startsWith(b) && !/[\p{L}\p{N}]/u.test(f[b.length] || ""); };
+  const OTHER = "__other__";
+  function companyField(c, i) {
+    const label = `aria-label="Tally company for ${esc(c.company)}"`, choices = T?.ok ? T.choices : [];
+    if (c.typing) return `<input type="text" class="co" data-ch="coName" data-i="${i}" value="${esc(c.tally_company)}" placeholder="Name as in Tally, without the year" ${label}>`;
+    const mine = choices.find(x => x.value === c.tally_company), now = c.tally_company && choices.find(x => starts(x.label, c.tally_company));
+    return `<select class="co" data-ch="coPick" data-i="${i}" ${label}><option value="">Not linked</option>
+      ${c.tally_company && !mine ? `<option value="${esc(c.tally_company)}" selected>${esc(now ? now.label : `${c.tally_company} (not open in Tally now)`)}</option>` : ""}
+      ${choices.filter(x => x !== now || mine).map(x => `<option value="${esc(x.value)}" ${x === mine ? "selected" : ""}>${esc(x.label)}</option>`).join("")}
+      <option value="${OTHER}">Type another name...</option></select>`;
   }
-  change.coName = el => { const c = D.companies[el.dataset.i], had = c.tally_company; c.tally_company = el.value.trim(); if (!had && c.tally_company) { c.enabled = 1; $(`.sw[data-i="${el.dataset.i}"]`).checked = true; } dirty = !inWizard(); };
+  const openNote = () => `<div class="li"><div class="grow small">${T?.ok ? T.open.length ? `Open in Tally now: ${T.open.length}. Is one missing? Open it in Tally, then refresh.` : "No company is open in Tally. Open your companies there, then refresh." : esc(T?.message || "Tally was not asked yet.")}</div><button class="btn" type="button" data-act="coRefresh">Refresh list</button></div>`;
+  const companyRows = () => openNote() + (D.companies.length ? D.companies.map((c, i) => `<div class="li"><div class="grow" style="flex:1 1 210px"><div class="t">${esc(c.company)}</div><div class="small">${esc(c.abbr)}</div></div>
+      ${companyField(c, i)}${sw("coOn", c.enabled, `Sync ${c.company}`, `data-i="${i}" ${c.tally_company ? "" : "disabled"}`)}</div>`).join("") : '<div class="empty_card">This site has no company yet. Create one in ERPNext first.</div>');
+  const drawCompanies = () => { $("#co_rows").innerHTML = companyRows(); };
+  function setCompany(c, name) { c.tally_company = name; c.enabled = name ? 1 : 0; dirty = !inWizard(); }
+  change.coPick = el => {
+    const c = D.companies[el.dataset.i];
+    if (el.value === OTHER) { c.typing = 1; drawCompanies(); $(`input.co[data-i="${el.dataset.i}"]`).focus(); return; }
+    setCompany(c, el.value); drawCompanies(); $(`select.co[data-i="${el.dataset.i}"]`).focus();
+  };
+  change.coName = el => { const c = D.companies[el.dataset.i]; c.typing = 0; setCompany(c, el.value.trim()); drawCompanies(); };
+  act.coRefresh = async () => { T = await api("test_connection"); drawCompanies(); if (!T.ok) toast(T.message, true); };
   change.coOn = el => { D.companies[el.dataset.i].enabled = el.checked ? 1 : 0; dirty = !inWizard(); };
   const saveCompanies = async () => { await api("save_settings", { companies: D.companies }); dirty = false; };
   async function companies() {
     await reload();
-    page("links", head("Link companies", "A company without a link is never sent. Leave the year out of the Tally name, so next year's books are found too.", `<button class="btn" data-act="coFind">Find in Tally</button>`) + `<div id="conn"></div><div class="card">${companyRows()}</div>
+    page("links", head("Link companies", "The companies of this ERPNext site, and the Tally company for each one. A company that is not linked sends nothing.") + `<div class="card" id="co_rows">${companyRows()}</div>
       <div class="savebar"><span class="grow"></span><button class="btn pri" data-act="coSave">Save</button></div>`);
+    if (!T?.ok) { T = await api("test_connection"); if ($("#co_rows")) drawCompanies(); }
   }
-  act.coFind = async () => { const before = JSON.stringify(D.companies); await act.check(); dirty = dirty || before !== JSON.stringify(D.companies); $("#setup .card").innerHTML = companyRows(); };
   act.coSave = async () => { await saveCompanies(); toast("Saved"); if (!D.companies.some(c => c.enabled && c.tally_company)) await window.Tally.restart(); };
 
   /* ---------------------------------------------------------------- ledgers */

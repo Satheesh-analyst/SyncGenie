@@ -14,12 +14,14 @@
     { key: "server", title: "Tailscale on the ERPNext server", who: "On the ERPNext server (Linux), with administrator rights",
       steps: [
         { text: "Install Tailscale:", cmd: "curl -fsSL https://tailscale.com/install.sh | sh" },
-        { text: "Connect it. The command shows a link: open it in a browser and sign in with your company's Tailscale account.", cmd: "sudo tailscale up" },
-        { text: "See this server's Tailscale address. It starts with 100.", cmd: "tailscale ip" }] },
+        { text: "Create a key for this server. Open [Tailscale's Keys page](https://console.tailscale.com/admin/settings/keys) with your company's Tailscale account and choose **Generate auth key**. Leave **Reusable** and **Ephemeral** off. Copy the key: it is shown only once." },
+        { text: "Connect the server with the key. Run this, paste the key and press Enter. The key is not shown, and it is not kept in the command history.", cmd: "read -rsp \"Key: \" K && sudo tailscale up --auth-key=\"$K\"; unset K" },
+        { text: "See this server's Tailscale address. It starts with 100.", cmd: "tailscale ip" }],
+      notes: ["**Treat the key like a password.** Do not send it in a chat or e-mail, and do not type it into SyncGenie. Whoever has it can join your private network."] },
     { key: "pc", title: "Tailscale on the Tally computer", who: "On the Windows computer where TallyPrime runs (Windows 10 or later)",
       steps: [
         { text: "Download Tailscale from [tailscale.com/download](https://tailscale.com/download) and install it." },
-        { text: "Find the Tailscale icon near the clock. It may be behind the small arrow. Select **Log in** and use **the same account** as on the server." },
+        { text: "Find the Tailscale icon near the clock. It may be behind the small arrow. Select **Log in** and use **the same account** in which you created the key." },
         { text: "Right-click the icon, then **Preferences > Run unattended**, and answer **Yes**. Without this, the connection ends when somebody signs out of Windows." },
         { text: "Open [the Machines page](https://console.tailscale.com/admin/machines). Both computers must be listed. Note the address of the Tally computer: you need it in part 6." },
         { text: "On the same page, open the menu at the end of each row and choose **Disable key expiry**, for both computers. Otherwise the connection stops after 180 days." },

@@ -304,6 +304,8 @@ label.f { display: block; } label.f > span { display: block; font-size: 14px; fo
 .top .site + .alerts { margin-left: 14px; }
 .tagline { margin: 0 0 22px; color: var(--accent); font-weight: 600; }
 
+.co { flex: 1 1 260px; min-width: 0; } .sw:disabled { opacity: .5; cursor: default; }
+
 /* System check and setup guide */
 .sign { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--plain-soft); color: var(--muted); }
 .sign svg { width: 18px; height: 18px; stroke-width: 2.4; }

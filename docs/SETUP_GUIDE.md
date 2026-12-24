@@ -25,23 +25,26 @@ The app shows this guide too, under **Setup guide**, with this server's own valu
    ```
    curl -fsSL https://tailscale.com/install.sh | sh
    ```
-2. Connect it. The command shows a link: open it in a browser and sign in with your company's Tailscale account.
+2. Create a key for this server. Open [Tailscale's Keys page](https://console.tailscale.com/admin/settings/keys) with your company's Tailscale account and choose **Generate auth key**. Leave **Reusable** and **Ephemeral** off. Copy the key: it is shown only once.
+3. Connect the server with the key. Run this, paste the key and press Enter. The key is not shown, and it is not kept in the command history.
 
    ```
-   sudo tailscale up
+   read -rsp "Key: " K && sudo tailscale up --auth-key="$K"; unset K
    ```
-3. See this server's Tailscale address. It starts with 100.
+4. See this server's Tailscale address. It starts with 100.
 
    ```
    tailscale ip
    ```
+
+> **Treat the key like a password.** Do not send it in a chat or e-mail, and do not type it into SyncGenie. Whoever has it can join your private network.
 
 ## 3. Tailscale on the Tally computer
 
 *On the Windows computer where TallyPrime runs (Windows 10 or later)*
 
 1. Download Tailscale from [tailscale.com/download](https://tailscale.com/download) and install it.
-2. Find the Tailscale icon near the clock. It may be behind the small arrow. Select **Log in** and use **the same account** as on the server.
+2. Find the Tailscale icon near the clock. It may be behind the small arrow. Select **Log in** and use **the same account** in which you created the key.
 3. Right-click the icon, then **Preferences > Run unattended**, and answer **Yes**. Without this, the connection ends when somebody signs out of Windows.
 4. Open [the Machines page](https://console.tailscale.com/admin/machines). Both computers must be listed. Note the address of the Tally computer: you need it in part 6.
 5. On the same page, open the menu at the end of each row and choose **Disable key expiry**, for both computers. Otherwise the connection stops after 180 days.
