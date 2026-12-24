@@ -1,0 +1,217 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 20:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "tally_url",
+  "timeout",
+  "auto_retry",
+  "max_attempts",
+  "keep_logs_days",
+  "notify_user",
+  "cb1",
+  "round_off_ledger",
+  "discount_ledger",
+  "godown",
+  "ledger_format",
+  "customer_group",
+  "sales_voucher_type",
+  "credit_note_voucher_type",
+  "keep_history_days",
+  "sb0",
+  "sync_customers",
+  "sync_items",
+  "sync_invoices",
+  "rename_items",
+  "customer_companies",
+  "sb1",
+  "companies",
+  "sb2",
+  "ledger_map"
+ ],
+ "fields": [
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Live sync",
+   "default": "1"
+  },
+  {
+   "fieldname": "tally_url",
+   "fieldtype": "Data",
+   "label": "Tally address",
+   "description": "http://<Tally PC IP>:9000"
+  },
+  {
+   "fieldname": "timeout",
+   "fieldtype": "Int",
+   "label": "Wait for Tally (seconds)",
+   "default": "30"
+  },
+  {
+   "fieldname": "auto_retry",
+   "fieldtype": "Check",
+   "label": "Retry automatically",
+   "default": "1"
+  },
+  {
+   "fieldname": "max_attempts",
+   "fieldtype": "Int",
+   "label": "Stop retrying after",
+   "default": "50"
+  },
+  {
+   "fieldname": "keep_logs_days",
+   "fieldtype": "Int",
+   "label": "Keep request details (days)",
+   "default": "90"
+  },
+  {
+   "fieldname": "notify_user",
+   "fieldtype": "Check",
+   "label": "Tell the person who saved it",
+   "default": "1"
+  },
+  {
+   "fieldname": "cb1",
+   "fieldtype": "Column Break",
+   "label": "Cb1"
+  },
+  {
+   "fieldname": "round_off_ledger",
+   "fieldtype": "Data",
+   "label": "Round Off Ledger",
+   "default": "Round Off"
+  },
+  {
+   "fieldname": "discount_ledger",
+   "fieldtype": "Data",
+   "label": "Discount Ledger",
+   "default": "Discount Allowed"
+  },
+  {
+   "fieldname": "godown",
+   "fieldtype": "Data",
+   "label": "Default Godown",
+   "default": "Main Location"
+  },
+  {
+   "fieldname": "ledger_format",
+   "fieldtype": "Select",
+   "label": "Tally version",
+   "options": "TallyPrime 3 or later\nOlder",
+   "default": "TallyPrime 3 or later"
+  },
+  {
+   "fieldname": "customer_group",
+   "fieldtype": "Data",
+   "label": "Group for customers",
+   "default": "Sundry Debtors"
+  },
+  {
+   "fieldname": "sales_voucher_type",
+   "fieldtype": "Data",
+   "label": "Sales Voucher Type",
+   "default": "Sales"
+  },
+  {
+   "fieldname": "credit_note_voucher_type",
+   "fieldtype": "Data",
+   "label": "Credit Note Voucher Type",
+   "default": "Credit Note"
+  },
+  {
+   "fieldname": "keep_history_days",
+   "fieldtype": "Int",
+   "label": "Keep history (days)",
+   "description": "0 = for good",
+   "default": "0"
+  },
+  {
+   "fieldname": "sb0",
+   "fieldtype": "Section Break",
+   "label": "Built-in documents"
+  },
+  {
+   "fieldname": "sync_customers",
+   "fieldtype": "Check",
+   "label": "Customers",
+   "default": "1"
+  },
+  {
+   "fieldname": "sync_items",
+   "fieldtype": "Check",
+   "label": "Items",
+   "default": "1"
+  },
+  {
+   "fieldname": "sync_invoices",
+   "fieldtype": "Check",
+   "label": "Sales invoices and credit notes",
+   "default": "1"
+  },
+  {
+   "fieldname": "rename_items",
+   "fieldtype": "Check",
+   "label": "Rename items in Tally too",
+   "default": "1"
+  },
+  {
+   "fieldname": "customer_companies",
+   "fieldtype": "Select",
+   "label": "A new customer goes to",
+   "options": "All linked companies\nThe company of the customer's Lead",
+   "default": "All linked companies"
+  },
+  {
+   "fieldname": "sb1",
+   "fieldtype": "Section Break",
+   "label": "Companies"
+  },
+  {
+   "fieldname": "companies",
+   "fieldtype": "Table",
+   "label": "Companies",
+   "options": "SyncGenie Company Link"
+  },
+  {
+   "fieldname": "sb2",
+   "fieldtype": "Section Break",
+   "label": "Ledger names"
+  },
+  {
+   "fieldname": "ledger_map",
+   "fieldtype": "Table",
+   "label": "Ledger Map",
+   "options": "SyncGenie Ledger Map"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-23 20:00:00",
+ "modified_by": "Administrator",
+ "module": "SyncGenie",
+ "name": "SyncGenie Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "SyncGenie Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "issingle": 1
+}

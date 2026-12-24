@@ -1,0 +1,59 @@
+{
+ "actions": [],
+ "creation": "2026-12-23 20:00:00",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "target_field",
+  "source_type",
+  "source",
+  "fixed_value",
+  "transform"
+ ],
+ "fields": [
+  {
+   "fieldname": "target_field",
+   "fieldtype": "Data",
+   "label": "Target Field",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source_type",
+   "fieldtype": "Select",
+   "label": "Source Type",
+   "options": "Field\nFixed",
+   "default": "Field",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Data",
+   "label": "ERPNext Field",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "fixed_value",
+   "fieldtype": "Data",
+   "label": "Fixed Value",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "transform",
+   "fieldtype": "Select",
+   "label": "Transform",
+   "options": "\nAbsolute\nNegative\nUppercase\nPlain text"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-23 20:00:00",
+ "modified_by": "Administrator",
+ "module": "SyncGenie",
+ "name": "SyncGenie Mapping Field",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1
+}

@@ -1,5 +1,0 @@
-[pre_model_sync]
-tally_sync.install.before_model_sync
-
-[post_model_sync]
-tally_sync.install.after_install #2

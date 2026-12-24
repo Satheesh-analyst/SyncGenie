@@ -198,8 +198,8 @@ SCHEMA["DocType"] = {"module": "Core", "istable": 0, "issingle": 0, "is_submitta
 SCHEMA["Site Expense"] = {"module": "Custom", "custom": 1, "istable": 0, "issingle": 0, "is_submittable": 1, "fields": [["company", "Link", "Company", "Company"], ["expense_date", "Date", "", "Date"],
     ["site_name", "Data", "", "Site"], ["remarks", "Small Text", "", "Narration"], ["wifi_password", "Password", "", "Wifi Password"], ["lines", "Table", "Site Expense Line", "Expense lines"]]}
 SCHEMA["Site Expense Line"] = {"module": "Custom", "custom": 1, "istable": 1, "issingle": 0, "is_submittable": 0, "fields": [["account", "Link", "Account", "Ledger"], ["debit", "Currency", "", "Debit"], ["credit", "Currency", "", "Credit"]]}
-for d in os.listdir(os.path.join(ROOT, "tally_sync/tally_sync/doctype")):
-    p = os.path.join(ROOT, "tally_sync/tally_sync/doctype", d, d + ".json")
+for d in os.listdir(os.path.join(ROOT, "syncgenie/syncgenie/doctype")):
+    p = os.path.join(ROOT, "syncgenie/syncgenie/doctype", d, d + ".json")
     if os.path.exists(p):
         j = json.load(open(p, encoding="utf-8"))
         SCHEMA[j["name"]] = {"module": j["module"], "istable": j.get("istable", 0), "issingle": j.get("issingle", 0), "is_submittable": 0,
@@ -256,7 +256,7 @@ class Document:
         return out
     def controller(self, method):
         s = self.doctype.lower().replace(" ", "_")
-        try: mod = importlib.import_module(f"tally_sync.tally_sync.doctype.{s}.{s}")
+        try: mod = importlib.import_module(f"syncgenie.syncgenie.doctype.{s}.{s}")
         except ModuleNotFoundError: return
         fn = getattr(getattr(mod, self.doctype.replace(" ", "")), method, None)
         if fn: fn(self)
@@ -267,7 +267,7 @@ class Document:
         self.creation, self.modified = self.creation or now, now
         DB.setdefault(self.doctype, {})[self.name] = copy.deepcopy(self.as_dict())
     def insert(self, ignore_permissions=None, ignore_links=None, set_name=None):
-        if self.doctype.startswith("Tally "): self.name = set_name  # as Frappe: a hash name replaces the one given
+        if self.doctype.startswith("SyncGenie "): self.name = set_name  # as Frappe: a hash name replaces the one given
         self.name = self.name or uuid.uuid4().hex[:10]
         self.controller("validate"); self.store(); self.controller("on_update"); fire(self, "after_insert"); fire(self, "on_update")
         return self
@@ -398,7 +398,7 @@ def has_permission(dt, ptype="read", doc=None, throw=False):
     ok = frappe.session.user != "nobody@example.com" and not (dt == "Company" and COMPANIES.get(frappe.session.user) and doc not in COMPANIES[frappe.session.user])
     if throw and not ok: raise PermissionError_("Not permitted")
     return ok
-MESSAGES = []
+MESSAGES, OLD_APPS = [], []
 def enqueue(method, queue=None, timeout=None, enqueue_after_commit=False, job_id=None, deduplicate=False, now=False, **kw):
     if not (deduplicate and any(j[3] == job_id for j in QUEUE)): QUEUE.append((method, kw, frappe.session.user, job_id))
 def only_for(roles):
@@ -420,7 +420,7 @@ def erase(dt, name):
 def delete_doc(dt, name, **k): Document({**DB[dt][name], "doctype": dt}).controller("on_trash"); DB[dt].pop(name)
 import traceback
 frappe.__dict__.update(utils=utils, _=lambda s: s, throw=throw, whitelist=whitelist, only_for=only_for, get_roles=lambda *a: ROLES.get(frappe.session.user, ["Sales User"]),
-    conf=AttrDict(), local=AttrDict(site="demo.localhost", flags=AttrDict()), flags=AttrDict(), session=AttrDict(user="Administrator"), cache=Cache(), log_error=log_error, get_traceback=traceback.format_exc,
+    conf=AttrDict(), get_installed_apps=lambda: ["frappe", "erpnext", "syncgenie", *OLD_APPS], local=AttrDict(site="demo.localhost", flags=AttrDict()), flags=AttrDict(), session=AttrDict(user="Administrator"), cache=Cache(), log_error=log_error, get_traceback=traceback.format_exc,
     get_meta=get_meta, get_all=get_all, get_list=get_list, has_permission=has_permission, msgprint=lambda m, **k: MESSAGES.append((m, k)), clear_cache=lambda **k: None, get_doc=get_doc, get_cached_doc=get_doc, get_cached_value=get_value, delete_doc=delete_doc, parse_json=lambda v: json.loads(v) if isinstance(v, str) else v,
     db=types.SimpleNamespace(get_value=get_value, set_value=set_value, exists=exists, commit=lambda: None, rollback=lambda: None, count=lambda dt, filters=None: len(get_all(dt, filters)), delete=db_delete),
     defaults=types.SimpleNamespace(get_user_default=lambda k, user=None: None, get_global_default=lambda k: "Nova Windows Private Limited"),
@@ -433,7 +433,7 @@ sys.modules["frappe.utils.scheduler"] = m = types.ModuleType("frappe.utils.sched
 frappe.model = types.ModuleType("frappe.model"); sys.modules["frappe.model"] = frappe.model
 sys.modules["frappe.model.document"] = m = types.ModuleType("frappe.model.document"); m.Document = type("Document", (), {})
 LIVE = False
-import tally_sync.hooks as hooks
+import syncgenie.hooks as hooks
 
 
 # ================================================================ SAMPLE DATA
@@ -488,7 +488,7 @@ def start(live=False):
     for n in ("NOVA WINDOWS PVT LTD - FY 2026-27", "Testing Company"): TALLY.add(n)
     TALLY.names.update({"gst sales @ 18%": "GST Sales @ 18%", "hdfc bank": "HDFC Bank", "output cgst @ 9%": "Output CGST @ 9%", "output sgst @ 9%": "Output SGST @ 9%"})
     seed()
-    importlib.import_module("tally_sync.install").after_install()
+    importlib.import_module("syncgenie.install").after_install()
     return f"http://127.0.0.1:{srv.server_address[1]}"
 
 
@@ -502,18 +502,18 @@ class Web(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path in ("/syncgenie", "/tally"):  # /tally?as=accounts@example.com shows the page as that user
             frappe.session.user = dict(urllib.parse.parse_qsl(query)).get("as", "Administrator")
-            page, manager = open(f"{ROOT}/tally_sync/www/syncgenie.html", encoding="utf-8").read(), "System Manager" in frappe.get_roles()
+            page, manager = open(f"{ROOT}/syncgenie/www/syncgenie.html", encoding="utf-8").read(), "System Manager" in frappe.get_roles()
             page = re.sub(r"{% if manager %}(.*?){% endif %}", (lambda m: m.group(1)) if manager else "", page, flags=re.S)
             return self.send(200, page.replace("{{ version }}", "dev").replace("{{ csrf_token }}", "demo").replace("{{ site }}", "demo.localhost"), "text/html")
-        if path == "/api/method/tally_sync.tally.dashboard.get_data":
-            return self.answer(importlib.import_module("tally_sync.tally.dashboard").get_data, dict(urllib.parse.parse_qsl(query)))
-        if path.startswith("/assets/tally_sync/") and ".." not in path:
-            f = f"{ROOT}/tally_sync/public/" + path[len("/assets/tally_sync/"):]
+        if path == "/api/method/syncgenie.tally.dashboard.get_data":
+            return self.answer(importlib.import_module("syncgenie.tally.dashboard").get_data, dict(urllib.parse.parse_qsl(query)))
+        if path.startswith("/assets/syncgenie/") and ".." not in path:
+            f = f"{ROOT}/syncgenie/public/" + path[len("/assets/syncgenie/"):]
             if os.path.isfile(f): return self.send(200, open(f, "rb").read(), mimetypes.guess_type(f)[0] or "text/plain")
         self.send(404, "Not here in the demo", "text/plain")
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
-        self.answer(getattr(importlib.import_module("tally_sync.api"), self.path.rsplit(".", 1)[-1], None), body, self.headers.get("X-Frappe-CSRF-Token") == "demo")
+        self.answer(getattr(importlib.import_module("syncgenie.api"), self.path.rsplit(".", 1)[-1], None), body, self.headers.get("X-Frappe-CSRF-Token") == "demo")
     def answer(self, fn, body, token=True):
         try:
             if not token or not getattr(fn, "whitelisted", None): raise PermissionError_("Not permitted")
@@ -528,7 +528,7 @@ def demo():
     """Sample data that shows every state of the dashboard."""
     global LIVE
     LIVE = False
-    api, tally = importlib.import_module("tally_sync.api"), importlib.import_module("tally_sync.tally.live_sync")
+    api, tally = importlib.import_module("syncgenie.api"), importlib.import_module("syncgenie.tally.live_sync")
     T1, T2 = TALLY.open
     api.save_settings({"timeout": 2}, companies=[{"company": CO, "tally_company": "NOVA WINDOWS PVT LTD", "enabled": 1}, {"company": "Testing Company", "tally_company": "Testing Company", "enabled": 1}]); api.quick_setup()
     DB["User"] = {u: {"name": u, "full_name": n} for u, n in (("Administrator", "Administrator"), ("meena@example.com", "Meena R"), ("arun@example.com", "Arun K"), ("accounts@example.com", "Priya S"))}
@@ -537,7 +537,8 @@ def demo():
     for n in ("Lakshmi Constructions", "Sri Murugan Homes", "Anand Interiors"): new("Lead", name=f"L-{n}", lead_name=n, company=CO).insert(); new("Customer", name=n, customer_name=n, lead_name=f"L-{n}").insert()
     new("Lead", name="L-ARJUN", lead_name="Arjun", company=CO).insert()
     for n in ("ARJUN M",): DB["Customer"][n]["lead_name"] = "L-ARJUN"; get_doc("Customer", n).save()
-    get_doc("Customer", "Kavi & Sons").save()
+    DB["Customer"]["Kavi & Sons"]["lead_name"] = "L-ARJUN"; get_doc("Customer", "Kavi & Sons").save()
+    new("Customer", name="Ravi Traders", customer_name="Ravi Traders").insert()  # no Lead: shown as a problem
     for n in ("SL001", "SLM001"): DB["Item"][n]["item_defaults"] = [{"company": CO}]; tally.push_item(n)
     flush()
     today = datetime.date.today().isoformat()
@@ -557,7 +558,7 @@ def demo():
     B = TALLY.books[T1]; keep = B["Ledger"].pop("output cgst @ 9%"); make("SINV-26-00117", party="Anand Interiors"); B["Ledger"]["output cgst @ 9%"] = keep
     frappe.session.user = "Administrator"
     new("Site Expense", name="EXP-0001", company=CO, expense_date=today, site_name="Avinashi Road", remarks="Labour", lines=[dict(account=f"Bank Charges - {AB}", debit=700), dict(account=f"Cash - {AB}", credit=700)]).insert().submit()
-    m = get_doc("Tally Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == "supplier")); m.enabled = 1; m.save(); get_doc("Supplier", "Glass House").save(); flush()
+    m = get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == "supplier")); m.enabled = 1; m.save(); get_doc("Supplier", "Glass House").save(); flush()
     LIVE = True
 
 
@@ -565,7 +566,7 @@ if __name__ == "__main__":
     url = start(live=True)
     print("Simulated Tally:", url, flush=True)
     frappe.conf.tally_url = url
-    s = get_doc("Tally Sync Settings"); s.tally_url = "" if "--setup" in sys.argv else url; s.save()
+    s = get_doc("SyncGenie Settings"); s.tally_url = "" if "--setup" in sys.argv else url; s.save()
     if "--setup" not in sys.argv: demo()
     port = int(os.environ.get("PORT", 8770))
     print(f"http://127.0.0.1:{port}/syncgenie", flush=True)

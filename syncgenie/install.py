@@ -1,0 +1,74 @@
+"""Install and upgrade."""
+
+import json
+
+import frappe
+
+from syncgenie.settings import SETTINGS
+
+
+def after_install():
+    """New site, or a site that used the earlier app "tally_sync". Safe to run again."""
+    if not frappe.db.exists("Role", "SyncGenie Manager"):
+        frappe.get_doc({"doctype": "Role", "role_name": "SyncGenie Manager", "desk_access": 1}).insert(ignore_permissions=True)
+    s = frappe.get_doc(SETTINGS)
+    if not s.tally_url:
+        _first_settings(s)
+    if not earlier_app():
+        move_over()
+
+
+def earlier_app():
+    """Both apps listen to the same documents. While the earlier one is installed, this one stays paused, or everything goes to Tally twice."""
+    return "tally_sync" in frappe.get_installed_apps()
+
+
+def move_over():
+    """Once: history, the invoices already in Tally and those still waiting come over from the earlier app; its Sync button goes."""
+    from syncgenie.activity import bring_over_error_log, bring_over_notes
+    from syncgenie.memory import STORE
+
+    if STORE.hget("syncgenie_moved", "done"):
+        return
+    bring_over_error_log()
+    bring_over_notes()
+    switch_off_old_popup()
+    STORE.hset("syncgenie_moved", "done", "1")
+
+
+def _earlier(key):
+    """A setting of the earlier app: site_config, else the values written in its file."""
+    if frappe.conf.get(key):
+        return frappe.conf.get(key)
+    try:
+        from tally_sync.tally import live_sync
+
+        return live_sync.DEFAULTS.get(key)
+    except (ImportError, AttributeError):
+        return None
+
+
+def _first_settings(s):
+    s.enabled = 0 if earlier_app() else 1
+    s.tally_url = frappe.conf.get("tally_url")
+    if s.tally_url:  # the earlier app always used the Lead
+        s.customer_companies = "The company of the customer's Lead"
+    match = (_earlier("tally_company_match") if s.tally_url else None) or {}
+    match = json.loads(match) if isinstance(match, str) else match
+    for start, tally_company in match.items():
+        for company in frappe.get_all("Company", filters={"name": ["like", f"{start}%"]}, pluck="name"):
+            s.append("companies", {"company": company, "tally_company": tally_company, "enabled": 1})
+    ledgers = (_earlier("tally_ledger_map") if s.tally_url else None) or {}
+    ledgers = json.loads(ledgers) if isinstance(ledgers, str) else ledgers
+    for account, ledger in ledgers.items():
+        if frappe.db.exists("Account", account):
+            s.append("ledger_map", {"account": account, "tally_ledger": ledger})
+    s.save(ignore_permissions=True)
+
+
+def switch_off_old_popup():
+    """The Sync popup is part of the app now. A Client Script with the earlier one would show a second button."""
+    for script in frappe.get_all("Client Script", filters={"dt": "Sales Invoice", "enabled": 1}, fields=["name", "script"]):
+        if "push_configured_invoice" in (script.script or ""):
+            frappe.db.set_value("Client Script", script.name, "enabled", 0)
+            frappe.clear_cache(doctype="Sales Invoice")

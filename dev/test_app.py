@@ -4,8 +4,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import sim
 from sim import AB, CO, DB, TALLY, frappe, invoice, new
 
-from tally_sync import api, engine
-from tally_sync.tally import live_sync
+from syncgenie import api, engine
+from syncgenie.tally import live_sync
 
 good = bad = 0
 def ok(what, cond, info=""):
@@ -16,17 +16,17 @@ def fails(what, fn, part):
     try: fn(); ok(what, False, "no error")
     except Exception as e: ok(what, part.lower() in str(e).lower(), repr(e))
 def last(name, dt=None):
-    rows = [r for r in DB["Tally Sync Log"].values() if r["reference_name"] == name and (not dt or r["reference_doctype"] == dt)]
+    rows = [r for r in DB["SyncGenie Log"].values() if r["reference_name"] == name and (not dt or r["reference_doctype"] == dt)]
     return rows[-1] if rows else {}
 T1 = "NOVA WINDOWS PVT LTD - FY 2026-27"
 
 def V(name): return next((v for k, v in B["vouchers"].items() if k.endswith("-" + name)), None)
 def push(name, **over): return live_sync.push_configured_invoice(sim.popup(name, **over))
-def history(name): return [r for r in sorted(DB["Tally Sync Activity"].values(), key=lambda r: str(r["time"])) if r["document"] == name]
+def history(name): return [r for r in sorted(DB["SyncGenie Activity"].values(), key=lambda r: str(r["time"])) if r["document"] == name]
 def task(name): return next((r for r in dashboard.get_data("attention")["rows"] if r["name"] == name), None)
 def amounts(v): return {x.findtext("LEDGERNAME"): x.findtext("AMOUNT") for x in v["el"].iter("LEDGERENTRIES.LIST")}
-from tally_sync import activity, install, memory
-from tally_sync.tally import dashboard
+from syncgenie import activity, install, memory
+from syncgenie.tally import dashboard
 
 url = sim.start(); B = TALLY.books[T1]
 # --- upgrade from the single file: settings, history and memory come over
@@ -41,17 +41,25 @@ for n, (title, text) in enumerate((
     ("Tally sync failed: Customer Old Man", "no lead"), ("Something else", "x"))):
     new("Error Log", name=f"E{n}", method=title, error=text).insert(); DB["Error Log"][f"E{n}"]["creation"] = f"2026-12-1{n} 10:00:00"
 frappe.cache.hset(live_sync._PENDING_KEY, b"WAIT-1", '{"a": 1}')
-DB["Tally Sync Settings"] = {}; install.after_install(); s = frappe.get_doc("Tally Sync Settings")
+new("Comment", name="n1", comment_type="Info", reference_doctype="Sales Invoice", reference_name="NOTE-1", content="Synced to Tally: A &amp; B, voucher ID 77").insert()
+# the earlier app is still installed: nothing is sent, nothing is switched off
+sim.OLD_APPS.append("tally_sync"); DB["SyncGenie Settings"] = {}; DB["SyncGenie Memory"] = {}; DB["SyncGenie Activity"] = {}; install.after_install()
+ok("beside the earlier app: paused, its button stays", not frappe.get_doc("SyncGenie Settings").enabled and DB["Client Script"]["old popup"]["enabled"] == 1 and not DB["SyncGenie Activity"])
+fails("cannot be switched on beside it", lambda: api.save_settings({"enabled": 1}), "still installed")
+ok("system check says so", __import__("syncgenie.check", fromlist=["x"]).app()[0]["state"] == "bad"); sim.OLD_APPS.clear()
+api.save_settings({"enabled": 1}); s = frappe.get_doc("SyncGenie Settings"); ok("switched on after it is gone", s.enabled == 1)
 ok("upgrade keeps settings", s.tally_url == "http://10.0.0.9:9000" and [(r.company, r.tally_company) for r in s.companies] == [(CO, "NOVA WINDOWS")] and len(s.ledger_map) == 1 and "Lead" in s.customer_companies)
 ok("old popup off, other script untouched", DB["Client Script"]["old popup"]["enabled"] == 0 and DB["Client Script"]["other"]["enabled"] == 1)
-ok("history comes over", len(DB["Tally Sync Activity"]) == 5 and history("OLD-1")[0]["amount"] == 10 and history("OLD-1")[0]["party"] == 'Kavi "K" & Sons' and str(history("OLD-1")[0]["time"]).startswith("2026-12-10") and "<A/>" in history("OLD-1")[0]["details"], history("OLD-1"))
+ok("history comes over", len(DB["SyncGenie Activity"]) == 5 and history("OLD-1")[0]["amount"] == 10 and history("OLD-1")[0]["party"] == 'Kavi "K" & Sons' and str(history("OLD-1")[0]["time"]).startswith("2026-12-10") and "<A/>" in history("OLD-1")[0]["details"], history("OLD-1"))
 ok("memory comes over", live_sync._synced_before("OLD-1") and live_sync.voucher_memory("OLD-1")["voucher_id"] == "21" and live_sync.voucher_memory("OLD-2")["cancelled"] and not live_sync._synced_before("OLD-3") and memory.STORE.hkeys(live_sync._PENDING_KEY) == ["WAIT-1"])
-ok("again: nothing twice", activity.bring_over_error_log() == 0 and len(DB["Tally Sync Activity"]) == 5)
-frappe.conf.clear(); frappe.cache.h.clear(); DB["Tally Sync Activity"].clear(); DB["Tally Sync Memory"].clear(); DB["Error Log"].clear()
+ok("the line on an invoice counts too", live_sync._synced_before("NOTE-1") and live_sync.voucher_memory("NOTE-1") == {"company": "A & B", "voucher_id": "77"}, live_sync.voucher_memory("NOTE-1"))
+n = len(DB["SyncGenie Memory"]); live_sync._forget("OLD-1"); api.save_settings({"enabled": 0}); api.save_settings({"enabled": 1}); ok("the move happens once: a forgotten invoice stays forgotten", not live_sync._synced_before("OLD-1"))
+ok("again: nothing twice", activity.bring_over_error_log() == 0 and len(DB["SyncGenie Activity"]) == 5)
+frappe.conf.clear(); frappe.cache.h.clear(); DB["SyncGenie Activity"].clear(); DB["SyncGenie Memory"].clear(); DB["Error Log"].clear()
 
 # --- setup, as the screens do it
-DB["Tally Sync Settings"] = {}; install.after_install()
-ok("new site: every linked company", frappe.get_doc("Tally Sync Settings").customer_companies == "All linked companies")
+DB["SyncGenie Settings"] = {}; install.after_install()
+ok("new site: every linked company", frappe.get_doc("SyncGenie Settings").customer_companies == "All linked companies")
 ok("not ready yet", not api.start()["ready"])
 api.save_settings({"tally_url": url, "timeout": 2})
 fails("bad address refused", lambda: api.save_settings({"tally_url": "javascript:alert(1)"}), "must look like")
@@ -65,8 +73,8 @@ ok("ready-made mappings, all off", len(made["made"]) == 17 and not any(m["enable
 ok("quick setup twice adds none", api.quick_setup()["made"] == [])
 MAP = {m["template"]: m["name"] for m in api.mapping_list()}
 def on(key, **kw):
-    m = frappe.get_doc("Tally Mapping", MAP[key]); m.update({"enabled": 1, **kw}); m.save()
-fails("core documents need no mapping", lambda: frappe.get_doc({"doctype": "Tally Mapping", "title": "x", "document_type": "Sales Invoice", "target": "sales", "fields_map": []}).insert(), "built in")
+    m = frappe.get_doc("SyncGenie Mapping", MAP[key]); m.update({"enabled": 1, **kw}); m.save()
+fails("core documents need no mapping", lambda: frappe.get_doc({"doctype": "SyncGenie Mapping", "title": "x", "document_type": "Sales Invoice", "target": "sales", "fields_map": []}).insert(), "built in")
 
 # --- company links are exact on the ERPNext side
 new("Company", name=CO + " Exports", company_name="x", abbr="X").insert()
@@ -86,7 +94,7 @@ live_sync.push_item("SL001")
 ok("item with groups and unit", "sl001" in B["StockItem"] and "sliding" in B["StockGroup"] and "windows" in B["StockGroup"] and "nos" in B["Unit"], history("SL001"))
 DB["Customer"]["ARJUN MOHAN"] = {**DB["Customer"].pop("ARJUN M"), "name": "ARJUN MOHAN"}
 DB["Address"]["Arjun-Billing"]["links"][0]["link_name"] = "ARJUN MOHAN"
-from tally_sync import events
+from syncgenie import events
 events.on_rename(frappe.get_doc("Customer", "ARJUN MOHAN"), "after_rename", "ARJUN M", "ARJUN MOHAN", False); sim.flush()
 ok("rename keeps one ledger", "arjun mohan" in B["Ledger"] and "arjun m" not in B["Ledger"], history("ARJUN MOHAN"))
 api.save_settings({"customer_companies": "The company of the customer's Lead"}); frappe.get_doc("Customer", "Kavi & Sons").save(); sim.flush()
@@ -101,7 +109,7 @@ r = push("SINV-1"); ok("popup sends", r["ok"] and r["tally_voucher_id"] == V("SI
 ok("invoice figures", amounts(V("SINV-1")) == {"Kavi & Sons": "-3953.00", "Output SGST @ 9%": "301.52", "Output CGST @ 9%": "301.52", "Round Off": "-0.29"}, amounts(V("SINV-1")))
 h = history("SINV-1")[-1]; ok("history line", (h["action"], h["amount"], h["party"], h["company"], h["tally_company"], h["how"], h["voucher_id"]) == ("created", 3953, "Kavi & Sons", CO, T1, "Sync button", V("SINV-1")["id"]) and "<VOUCHER" in h["details"] and "<" not in h["message"], h)
 n = len(TALLY.requests); r = push("SINV-1"); ok("second press sends nothing", not r["ok"] and "already in Tally" in r["error"] and len(TALLY.requests) == n, r)
-frappe.cache.__init__(); DB["Error Log"] = {}; DB["Tally Sync Activity"].clear(); r = push("SINV-1"); ok("cache, logs and history gone: still never twice", not r["ok"] and "already in Tally" in r["error"] and len(TALLY.requests) == n, r)
+frappe.cache.__init__(); DB["Error Log"] = {}; DB["SyncGenie Activity"].clear(); r = push("SINV-1"); ok("cache, logs and history gone: still never twice", not r["ok"] and "already in Tally" in r["error"] and len(TALLY.requests) == n, r)
 r = push(invoice("SINV-DRAFT", submit=False, **KS).name); ok("draft never sent", not r["ok"] and "submitted" in r["error"])
 r = push(invoice("SINV-3", company="Sample Studio", **KS).name); ok("unlinked company sends nothing", not r["ok"] and "not linked" in r["error"] and not V("SINV-3") and task("SINV-3")["state"] == "failed", r)
 invoice("CN-1", sign=-1, return_against="SINV-1", **KS); r = push("CN-1"); ok("credit note", r["ok"] and r["voucher_type"] == "Credit Note" and history("CN-1")[-1]["document_type"] == "Credit Note", r)
@@ -176,12 +184,12 @@ r = push(invoice("SINV-AG", party="Kavi & Sons").name); ok("told what to do", no
 fails("not before it is deleted in Tally", lambda: api.allow_resync("SINV-AG"), "still in Tally"); B["vouchers"].pop(next(k for k in B["vouchers"] if k.endswith("-SINV-AG"))); api.allow_resync("SINV-AG"); r = push("SINV-AG"); ok("then it goes", r["ok"] and not V("SINV-AG").get("cancelled"), r)
 
 # --- system check
-from tally_sync import check
+from syncgenie import check
 import socket
 def con(): return [(l["state"], l["guide"]) for l in check.connection()]
 def line_of(group, title): return next(l for l in getattr(check, group)() if l["title"] == title)
 home, real_ip, real_connect = api.settings.get().tally_url, check.tailscale_ip, socket.create_connection
-def at(u): d = frappe.get_doc("Tally Sync Settings"); d.tally_url = u; d.save()
+def at(u): d = frappe.get_doc("SyncGenie Settings"); d.tally_url = u; d.save()
 def net(e):
     def f(*a, **k): raise e
     socket.create_connection = f
@@ -229,7 +237,7 @@ new("Warehouse", name=f"Yard - {AB}", company=CO, warehouse_name="Yard").insert(
 on("journal", cancel_in_tally=1); frappe.get_doc("Journal Entry", "JV-1").cancel(); sim.flush(); ok("cancel follows", last("JV-1")["status"] == "Cancelled", last("JV-1"))
 
 # --- a DocType the user made
-ok("custom doctype listed, core ones not", any(x["name"] == "Site Expense" for x in api.doctypes()) and not any(x["name"] in ("DocType", "Error Log", "Tally Mapping") for x in api.doctypes()))
+ok("custom doctype listed, core ones not", any(x["name"] == "Site Expense" for x in api.doctypes()) and not any(x["name"] in ("DocType", "Error Log", "SyncGenie Mapping") for x in api.doctypes()))
 g = api.doctype_fields("Site Expense"); paths = [f["path"] for x in g for f in x["fields"]]
 ok("its fields and table fields, no passwords", {"site_name", "lines.account", "lines.debit"} <= set(paths) and "wifi_password" not in paths, paths)
 a = api.auto_map("Site Expense", "journal"); got = {r["target_field"]: r["source"] for r in a["fields_map"]}
@@ -254,7 +262,7 @@ fails("drafts never sent", lambda: api.save_mapping({**a, "send_on": "Save"}), "
 frappe.session.user = "clerk@example.com"
 fails("clerk cannot configure", api.bootstrap, "not permitted")
 frappe.session.user = "Administrator"
-boot = sim.AttrDict(); api.boot(boot); ok("button list", "Site Expense" in boot.tally_sync["doctypes"] and boot.tally_sync["invoices"] == 1)
+boot = sim.AttrDict(); api.boot(boot); ok("button list", "Site Expense" in boot.syncgenie["doctypes"] and boot.syncgenie["invoices"] == 1)
 h = history("PINV-1")[-1]; ok("mapped documents are in the history too", (h["action"], h["document_type"], h["party"], h["amount"] > 0) == ("created", "Purchase Invoice", "Glass House", True), h)
 n = len(TALLY.requests); invoice("PO-SAME", dt="Purchase Order", party="Glass House"); sim.flush(); ok("missing master from the built-in sync", last("PO-SAME")["status"] == "Success")
 TALLY.mode = "lose_reply"; invoice("PINV-L", dt="Purchase Invoice", party="Glass House"); sim.flush(); TALLY.mode = "ok"; ok("mapped: lost reply asks to check", last("PINV-L")["status"] == "Check Tally" and task("PINV-L")["action"] == "force", task("PINV-L"))

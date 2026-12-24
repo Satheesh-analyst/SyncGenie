@@ -1,6 +1,6 @@
 // node dev/guide_md.js  ->  docs/SETUP_GUIDE.md, from the text the app shows
 const fs = require("fs"), path = require("path"), root = path.join(__dirname, "..");
-require(path.join(root, "tally_sync/public/js/guide.js"));
+require(path.join(root, "syncgenie/public/js/guide.js"));
 const fill = t => t.replace("{server_ip}", "<Tailscale address of the ERPNext server>");
 const md = ["# Setup guide", TallyGuide.intro, "The app shows this guide too, under **Setup guide**, with this server's own values filled in."];
 TallyGuide.parts.forEach((p, n) => {

@@ -1,7 +1,7 @@
 [project]
-name = "tally_sync"
-authors = [{ name = "Your Company", email = "support@example.com" }]
-description = "SyncGenie: live sync from ERPNext to TallyPrime, with reconciliation and history"
+name = "syncgenie"
+authors = [{ name = "Automategenie", email = "support@example.com" }]
+description = "SyncGenie: real-time ERP and accounting integration. Connects ERPNext to TallyPrime."
 requires-python = ">=3.10"
 readme = "README.md"
 dynamic = ["version"]
