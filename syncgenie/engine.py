@@ -438,6 +438,11 @@ def make_ready(needed, reader, mapping, company, target, chain):
     if missing:
         todo = "Create it in Tally, or change the name in SyncGenie."
         suppliers = [str(n) for n in needed.get("Ledger", ()) if n and reader.links.get(str(n).lower(), ("",))[0] == "Supplier" and f"ledger '{n}'" in missing]
+        accounts = [reader.links[str(n).lower()][1] for n in needed.get("Ledger", ()) if n and reader.links.get(str(n).lower(), ("",))[0] == "Account" and f"ledger '{n}'" in missing]
+        if accounts:
+            todo = f"Open Ledgers in SyncGenie and choose the Tally ledger for the ERPNext account '{accounts[0]}', or create it in Tally."
+            if any(frappe.get_cached_value("Account", a, "account_type") == "Stock Received But Not Billed" for a in accounts):
+                todo += " ERPNext books bought stock items on this account; in Tally it is usually your purchase ledger."
         if suppliers:
             todo = f"Supplier '{suppliers[0]}' is not in Tally: switch on Suppliers under Documents in SyncGenie, or create this ledger in Tally."
         raise TallyError(f"Missing in Tally company '{target}': {', '.join(missing)}. {todo}")

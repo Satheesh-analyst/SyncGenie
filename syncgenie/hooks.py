@@ -8,7 +8,7 @@ app_license = "Commercial"
 add_to_apps_screen = [
     {
         "name": "syncgenie",
-        "logo": "/assets/syncgenie/images/icon.png",
+        "logo": "/assets/syncgenie/images/icon.svg",
         "title": "SyncGenie",
         "route": "/syncgenie",
         "has_permission": "syncgenie.api.has_app_permission",

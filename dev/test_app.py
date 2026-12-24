@@ -258,6 +258,13 @@ frappe.get_doc("Purchase Invoice", "BUY-1").cancel(); sim.flush(); ok("cancelled
 buy("BUY-R", sign=-1, return_against="BUY-0"); sim.flush(); ok("a return goes to its own mapping only", all(l["mapping"] != MAP["purchase_invoice"] for l in DB["SyncGenie Log"].values() if l["reference_name"] == "BUY-R"))
 frappe.session.user = "nobody@example.com"; fails("no permission, no status", lambda: state("BUY-0"), "not permitted"); frappe.session.user = "Administrator"
 
+# --- ERPNext books bought stock items on an account that Tally does not have
+new("Account", name=f"Stock Received But Not Billed - {AB}", account_name="Stock Received But Not Billed", account_type="Stock Received But Not Billed", company=CO, is_group=0).store()
+buy("BUY-S", submit=False); DB["Purchase Invoice"]["BUY-S"]["items"][0]["expense_account"] = f"Stock Received But Not Billed - {AB}"; frappe.get_doc("Purchase Invoice", "BUY-S").submit(); sim.flush()
+ok("says which account, where, and what it usually is", "Open Ledgers in SyncGenie" in state("BUY-S")["message"] and f"'Stock Received But Not Billed - {AB}'" in state("BUY-S")["message"] and "usually your purchase ledger" in state("BUY-S")["message"], state("BUY-S"))
+api.save_settings(ledger_map={f"Stock Received But Not Billed - {AB}": "Purchase Accounts"}); r = api.send("Purchase Invoice", "BUY-S"); v = next(x["el"] for k_, x in B["vouchers"].items() if k_.endswith("-BUY-S"))
+ok("after choosing it: sent to the purchase ledger", r[0]["status"] == "Success" and next(v.iter("ACCOUNTINGALLOCATIONS.LIST")).findtext("LEDGERNAME") == "Purchase Accounts", r)
+
 # --- a DocType the user made
 ok("custom doctype listed, core ones not", any(x["name"] == "Site Expense" for x in api.doctypes()) and not any(x["name"] in ("DocType", "Error Log", "SyncGenie Mapping") for x in api.doctypes()))
 g = api.doctype_fields("Site Expense"); paths = [f["path"] for x in g for f in x["fields"]]
