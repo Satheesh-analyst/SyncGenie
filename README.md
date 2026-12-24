@@ -44,7 +44,7 @@ Or from the archive:
 ```bash
 cd ~/frappe-bench
 mkdir -p apps/syncgenie
-tar -xzf ~/syncgenie-2.2.3.tar.gz -C apps/syncgenie --strip-components=1
+tar -xzf ~/syncgenie-2.2.4.tar.gz -C apps/syncgenie --strip-components=1
 ./env/bin/pip install -e apps/syncgenie
 grep -qx syncgenie sites/apps.txt || printf '\nsyncgenie\n' >> sites/apps.txt
 bench build --app syncgenie
