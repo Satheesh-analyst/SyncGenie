@@ -298,7 +298,9 @@ label.f { display: block; } label.f > span { display: block; font-size: 14px; fo
 .wiz { max-width: 720px; margin: 3vh auto; } .wiz h2 { font-size: 26px; letter-spacing: -.6px; } .wiz .card { margin-top: 18px; }
 .steps { display: flex; gap: 8px; margin: 0 0 26px; padding: 0; list-style: none; } .steps li { flex: 1; padding-top: 10px; border-top: 4px solid var(--line); color: var(--muted); font-size: 14px; font-weight: 600; } .steps .on { border-color: var(--accent); color: var(--text); }
 
-/* Brand */
+/* Brand. The i carries a star instead of its dot */
+.gem { position: relative; }
+.gem::before { content: ""; position: absolute; left: 54%; top: -.08em; width: .54em; height: .62em; transform: translateX(-50%); background: linear-gradient(135deg, var(--cyan), var(--accent)); clip-path: polygon(50% 0, 60% 38%, 100% 50%, 60% 62%, 50% 100%, 40% 62%, 0 50%, 40% 38%); filter: drop-shadow(0 0 2px rgba(34, 211, 238, .7)); }
 .top h1 { display: flex; flex-direction: column; line-height: 1.15; } .top h1 small { font-size: 12.5px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
 .top .site { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 14px; }
 .top .site + .alerts { margin-left: 14px; }
