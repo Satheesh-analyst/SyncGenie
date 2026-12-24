@@ -88,7 +88,8 @@ Company permissions of a user also apply here. Sending an invoice needs Submit p
 - The end of the Tally name may change, so `ABC PVT LTD` also finds `ABC PVT LTD - FY 2027-28`.
 - Drafts are never sent. An invoice is sent once.
 - If Tally's reply is lost, the app first looks in Tally for the voucher before sending again.
-- If Tally is off, the document waits and goes by itself within 10 minutes of Tally being back.
+- Tally gets one document at a time. With many users at once, the others wait their turn.
+- If Tally is off or busy, its company is closed, or a ledger is missing, the invoice stays in a queue and goes by itself within 10 minutes of this being solved.
 - The total is a full rupee: below 50 paise goes down, 50 and above goes up.
 - The invoice's Additional Discount is not sent.
 - Live sync can be paused in Settings. What is saved meanwhile is sent later.

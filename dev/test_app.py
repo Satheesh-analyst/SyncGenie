@@ -109,16 +109,16 @@ api.save_settings({"customer_companies": "The company of the customer's Lead"});
 ok("no lead: listed", task("Walk In")["state"] == "blocked"); r = push(invoice("SINV-W", party="Walk In").name); ok("its invoice makes it, and the list is clear", r["ok"] and "walk in" in B["Ledger"] and not task("Walk In"), r)
 api.save_settings({"customer_companies": "All linked companies"})
 B["Ledger"].pop("round off"); r = push(invoice("SINV-RO", party="Walk In").name); B["Ledger"]["round off"] = None
-ok("missing ledger names the screen, not a config key", "Ledgers page" in r["error"] and "tally_" not in r["error"], r)
+ok("missing ledger names the screen, not a config key", r["queued"] and "Ledgers page" in r["message"] and "tally_" not in r["message"] and task("SINV-RO")["state"] == "failed", r)
 
 # --- lost reply: Tally is asked before anything is sent again
 TALLY.mode = "lose_reply"; r = push(invoice("SINV-4", **KS).name); TALLY.mode = "ok"; n = len(B["vouchers"])
-ok("lost reply", not r["ok"] and r["voucher_attempted"] and task("SINV-4")["state"] == "check", (r, task("SINV-4")))
+ok("lost reply", r["queued"] and "did not answer" in r["message"] and task("SINV-4")["state"] == "waiting" and "looked for" in task("SINV-4")["message"], (r, task("SINV-4")))
 r = push("SINV-4"); ok("found in Tally, not sent twice", r["ok"] and r["recovered"] and len(B["vouchers"]) == n and r["tally_voucher_id"] == V("SINV-4")["id"] and not task("SINV-4"), r)
 ok("amount kept", live_sync.voucher_memory("SINV-4")["sent"] == 3953 and history("SINV-4")[-1]["amount"] == 3953, history("SINV-4")[-1])
 TALLY.mode = "lose_reply"; push(invoice("SINV-4B", **KS).name); TALLY.mode = "ok"; engine.retry_failed(); ok("the schedule finds it too", live_sync._already_sent("SINV-4B") and not task("SINV-4B"))
 TALLY.mode = "lose_reply"; push(invoice("SINV-4C", **KS).name); TALLY.mode = "ok"; B["vouchers"].pop(next(k for k in B["vouchers"] if k.endswith("-SINV-4C")))
-r = api.send_again("Sales Invoice", "SINV-4C"); ok("not there: says so", r["status"] == "Failed" and "not in Tally" in r["message"], r); r = push("SINV-4C"); ok("and can be sent", r["ok"] and not r.get("recovered") and V("SINV-4C"), r)
+r = api.send_again("Sales Invoice", "SINV-4C"); ok("not there: sent again with the popup's figures", r["status"] == "Success" and V("SINV-4C") and not task("SINV-4C"), r); r = push("SINV-4C"); ok("and not twice", not r["ok"] and "already in Tally" in r["error"], r)
 
 # --- Tally off: waits, then goes by itself with the popup's figures and the user's name
 address = api.settings.get().tally_url; api.save_settings({"tally_url": "http://127.0.0.1:9"}); frappe.session.user = "meena@example.com"; sim.ROLES["meena@example.com"] = ["Accounts User"]

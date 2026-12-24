@@ -336,6 +336,9 @@ def _page_history(from_date, to_date, show="", search="", document_type=""):
     return {"counts": counts, "types": types, "rows": rows, "total": total, "kept_days": cint(settings.get().keep_history_days) or None}
 
 
+NEEDS_A_PERSON = ("Missing in Tally", "Voucher type", "More than one open")
+
+
 def _page_attention():
     """Everything that is not in Tally yet and should be: failed, waiting, and to be checked by a person."""
     store, rows, mine = live_sync._cache(), [], _my_companies()
@@ -347,6 +350,7 @@ def _page_attention():
     pending, cancels = store.rows(live_sync._PENDING_KEY), store.rows(live_sync._CANCEL_KEY)
     waiting = {r.entry for r in pending + cancels}
     failed = [r for r in store.rows(f"{live_sync._FAILED_KEY}::Sales Invoice") if r.entry not in waiting]
+    reasons = {r.entry: r.value for r in store.rows(f"{live_sync._FAILED_KEY}::Sales Invoice")}
     names = list({r.entry for r in failed + pending + cancels})
     invoices = {}
     for i in range(0, len(names), 200):
@@ -363,7 +367,10 @@ def _page_attention():
             lost = r.entry in unsure
             invoice("check" if lost else "failed", r, "Tally did not answer, so it may already be there. Press Look in Tally." if lost else r.value, "look" if lost else "open")
     for r in pending:
-        invoice("waiting", r, "Goes to Tally as soon as Tally is available.", "now")
+        why = reasons.get(r.entry) or "Tally was not available."
+        person = r.entry not in unsure and why.startswith(NEEDS_A_PERSON)  # it stays in the queue, but somebody has to solve this first
+        lost = "Tally did not answer. It is looked for in Tally first, and sent again only if it is not there."
+        invoice("failed" if person else "waiting", r, lost if r.entry in unsure else why, "now")
     for r in cancels:
         invoice("waiting", r, "Cancelled in ERPNext. Will be cancelled in Tally as soon as Tally is available.", "now")
     for doctype in ("Customer", "Item"):

@@ -88,7 +88,7 @@ def send_again(doctype, name, log=""):
 def _send_waiting(doc):
     """An invoice that waits for Tally, or whose reply was lost: with the figures confirmed in the popup, never others."""
     store = tally._cache()
-    if store.hget(tally._UNSURE_KEY, doc.name):
+    if store.hget(tally._UNSURE_KEY, doc.name) and not store.hget(tally._PENDING_KEY, doc.name):
         if not tally._lock(doc.name):
             frappe.throw(_("{0} is being synced right now.").format(doc.name))
         try:
@@ -108,6 +108,8 @@ def _send_waiting(doc):
     r = tally._push_configured(doc, data, from_queue=True)
     if r.get("queued"):
         return {"status": "Failed", "message": r["message"]}
+    if r.get("recovered"):
+        return {"status": "Success", "message": _("{0} had reached Tally: voucher ID {1}. It was not sent again.").format(doc.name, r["voucher_id"])}
     return {"status": "Success" if r.get("ok") else "Failed", "message": r.get("error") or _("{0} is in Tally: voucher ID {1}.").format(doc.name, r.get("voucher_id"))}
 
 

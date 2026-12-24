@@ -9,9 +9,11 @@ events.py calls handle(doc). Settings come from the Tally Sync Settings screen (
 forgotten is kept by memory.py, and the history is written by activity.py. engine.py uses this file's connection
 to Tally for every other document type."""
 
+import functools
 import html
 import json
 import re
+import threading
 import time
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
@@ -110,6 +112,12 @@ def _company_error(message):
     return error
 
 
+def _waits(error, person=False):
+    """This invoice can go later without a new Sync: it stays in the queue. person = somebody has to do something in Tally."""
+    error.waits, error.person = True, person
+    return error
+
+
 def match_target(erp_company):
     """The configured Tally name for an ERPNext company; refuses companies that are not configured."""
     if conf("tally_company_exact"):  # full ERPNext names, from the settings screen: "ABC Traders" is not "ABC Traders Exports"
@@ -132,18 +140,18 @@ def resolve_open(target, open_companies):
         return target
     matches = [c.strip() for c in open_companies if _name_matches(c, target)]
     if not matches:
-        raise _company_error(
+        raise _waits(_company_error(
             f"Company '{target}' is not up in Tally. Nothing was created. Open it in Tally and try again. "
             f"Open now: {', '.join(open_companies) or 'none'}."
-        )
+        ))
     exact = [c for c in matches if " ".join(c.split()).casefold() == " ".join(target.split()).casefold()]
     if len(exact) == 1:
         return exact[0]  # "Testing Company" wins over "Testing Company Old"
     if len(matches) > 1:
-        raise _company_error(
+        raise _waits(_company_error(
             f"More than one open Tally company matches '{target}': {', '.join(matches)}. Nothing was created. "
             "Close the ones you do not want in Tally and try again."
-        )
+        ), person=True)
     return matches[0]
 
 
@@ -253,17 +261,20 @@ def post(xml):
             headers={"Content-Type": "text/xml; charset=utf-8"},
             timeout=int(conf("tally_timeout")),
         )
-    except requests.exceptions.Timeout:
+    except requests.exceptions.Timeout as e:
         error = TallyError(
             f"Tally at {url} did not answer in time. Is Tally busy, or is the PC or network down?", fatal=True
         )
-        error.maybe_sent = True  # the request may have reached Tally before the timeout
+        error.maybe_sent = not isinstance(e, requests.exceptions.ConnectTimeout)  # it may have reached Tally before the timeout
         raise error
-    except requests.exceptions.ConnectionError:
-        raise TallyError(
+    except requests.exceptions.ConnectionError as e:
+        error = TallyError(
             f"Cannot reach Tally at {url}. Check: the Tally PC is on, the network or VPN is connected, and Tally is open with server on port 9000.",
             fatal=True,
         )
+        # no connection at all = nothing was sent; a connection that broke later = Tally may have the document
+        error.maybe_sent = not re.search("NewConnectionError|Failed to (establish|resolve)|NameResolutionError", str(e))
+        raise error
     return response.content.decode("utf-8", errors="replace")
 
 
@@ -492,6 +503,47 @@ def handle_rename(doc, method=None, old=None, new=None, merge=False):
         )
 
 
+_turn = threading.local()
+
+
+def _begin_turn(seconds):
+    """Tally gets one document at a time. Two at once would both create the same new customer, item or unit, and Tally
+    refuses the second ("Duplicate entry"). Waits for its turn; True when this call has to end it."""
+    if getattr(_turn, "mine", False):
+        return False
+    until = time.monotonic() + seconds
+    while not _lock("one document at a time"):
+        if time.monotonic() >= until:
+            error = TallyError("Tally is busy with other documents.", fatal=True)
+            error.busy = True
+            raise error
+        time.sleep(0.2)
+    _turn.mine = True
+    return True
+
+
+def _end_turn(mine):
+    if mine:
+        _turn.mine = False
+        _unlock("one document at a time")
+
+
+def _in_turn(push):
+    """For background jobs. After two minutes without a turn the job goes on: if it fails, the 10-minute job repeats it."""
+    @functools.wraps(push)
+    def job(*args, **kwargs):
+        mine = False
+        try:
+            mine = _begin_turn(120)
+        except TallyError:
+            pass
+        try:
+            return push(*args, **kwargs)
+        finally:
+            _end_turn(mine)
+    return job
+
+
 def _enqueue(doctype, name, version=None):
     """version = time of the save: a second address saved while the first is being sent gets its own job."""
     frappe.enqueue(
@@ -586,6 +638,7 @@ def customer_targets(doc):
     return matched_companies([company])
 
 
+@_in_turn
 def push_customer(customer, companies=None):
     """One at a time per customer: with several saves in a row, the last one sent always has the newest details."""
     key, mine = f"Customer::{customer}", False
@@ -673,6 +726,7 @@ def upsert_customer_ledger(doc, company, have=None):
     return action
 
 
+@_in_turn
 def rename_customer(old, new, merge=False):
     """Rename the Tally ledger so its balance and vouchers follow the customer."""
     if merge:
@@ -1007,6 +1061,7 @@ def item_tally_companies(doc):
     return matched_companies(item_erp_companies(doc))
 
 
+@_in_turn
 def push_item(item_code):
     """Create the Stock Item (or alter it if it exists) in the Tally company matched to the item."""
     doc = frappe.get_doc("Item", item_code)
@@ -1266,14 +1321,14 @@ def check_invoice_masters(doc, company, lines):
 
     missing = [f"'{l}' ({purpose}, from '{a}')" for l, a, purpose in required_ledgers(lines) if l.lower() not in have]
     if missing:
-        raise TallyError(
+        raise _waits(TallyError(
             f"Missing in Tally company '{company}': " + "; ".join(missing)
             + ". Create them in Tally, or type their Tally names on the Ledgers page of Tally Sync."
-        )
+        ), person=True)
 
     vtype = _voucher_type(doc)
     if vtype.lower() not in fetch_names("VoucherType", company):
-        raise TallyError(f"Voucher type '{vtype}' does not exist in Tally company '{company}'.")
+        raise _waits(TallyError(f"Voucher type '{vtype}' does not exist in Tally company '{company}'."), person=True)
 
     ensure_customer_ledger(doc.customer, company, have)
     return doc.customer
@@ -1427,8 +1482,9 @@ def _push_configured(doc, data, from_queue=False):
     if not _lock(name):
         return {"ok": False, "voucher_attempted": False,
                 "error": f"{name} is being synced right now. Wait a moment and check Tally."}
-    attempted, company, xml = False, None, None
+    attempted, company, xml, turn = False, None, None, False
     try:
+        turn = _begin_turn(120 if from_queue else 25)
         frappe.db.commit()  # see what another sync saved while this one was waiting
         if _already_sent(name):
             raise TallyError(f"{name} is already in Tally.")
@@ -1470,22 +1526,29 @@ def _push_configured(doc, data, from_queue=False):
                 "voucher_type": _voucher_type(doc), "rounded_total": lines["total"], "round_off": lines["rounding"]}
     except Exception as e:
         message = str(e)
-        queue = getattr(e, "fatal", False) and not attempted  # Tally unreachable / closed: nothing was sent
+        lost = attempted and getattr(e, "maybe_sent", False)  # sent, but no answer: looked for in Tally before it is sent again
+        clash = not attempted and "duplicate entry" in message.lower()  # somebody just created the same customer or item
+        queue = lost or clash or not attempted and (getattr(e, "fatal", False) or getattr(e, "waits", False))
+        person = getattr(e, "person", False)
         if queue:
             _pending_add(name, data)
         previous = last_error("Sales Invoice", name) if from_queue else None  # retries: log each error once
         set_status("Sales Invoice", name, "Failed", message)
-        title = f"Tally sync {'pending' if queue else 'failed'}: Sales Invoice {name}"
+        title = f"Tally sync {'pending' if queue and not person else 'failed'}: Sales Invoice {name}"
         trace = "" if isinstance(e, TallyError) else "\n\n" + frappe.get_traceback()
         logged = TallyError(f"{message}\n\nPayload: {json.dumps(data)}{trace}",
                             getattr(e, "xml", None) or xml, getattr(e, "response", None))
         log_failure(title, logged, previous and f"{previous}\n\nPayload: {json.dumps(data)}", "Sales Invoice", name)
         if queue:
-            return {"ok": True, "queued": True, "queue_id": name, "tally_company": company,
-                    "message": f"Tally is not available ({message}). The invoice will be sent automatically "
-                               f"within 10 minutes of Tally being reachable."}
+            if (lost or clash or getattr(e, "busy", False)) and not from_queue:
+                _start_queue()
+            return {"ok": True, "queued": True, "queue_id": name, "tally_company": company, "stop": bool(getattr(e, "fatal", False)),
+                    "message": f"Tally did not answer after {name} was sent. It is looked for in Tally first, and sent again only if it is not there. Nothing to do." if lost
+                               else f"{message.rstrip('.')}. {name} is in the queue: it is sent automatically "
+                                    + ("in a few minutes." if clash or getattr(e, "busy", False) else "within 10 minutes of this being solved.")}
         return {"ok": False, "voucher_attempted": attempted, "error": message, "tally_company": company}
     finally:
+        _end_turn(turn)
         _unlock(name)
 
 
@@ -1712,14 +1775,24 @@ def _pending_remove(name):
         pass
 
 
-def retry_pending_invoices():
-    """Scheduler: send invoices that were queued because Tally was unreachable."""
+def _start_queue():
+    """Send the queue now, in the background, instead of at the next 10-minute round."""
     try:
-        cache = _cache()
-        names = [n.decode() if isinstance(n, bytes) else n for n in cache.hkeys(_PENDING_KEY)]
+        frappe.enqueue(f"{__name__}.retry_pending_invoices", queue="long", enqueue_after_commit=True, job_id="tally::queue", deduplicate=True)
     except Exception:
-        return
-    for name in names:
+        pass  # the 10-minute job sends it
+
+
+def retry_pending_invoices():
+    """Scheduler, and right after a clash: send the invoices in the queue, also those added meanwhile. One that has to wait
+    (its company is closed, a ledger is missing) does not hold up the others; only when Tally does not answer it stops."""
+    cache, done = _cache(), set()
+    while True:
+        names = [n for n in map(_text, cache.hkeys(_PENDING_KEY) or []) if n not in done]
+        if not names:
+            return
+        name = names[0]
+        done.add(name)
         raw = cache.hget(_PENDING_KEY, name)
         if not raw or not frappe.db.exists("Sales Invoice", name):
             _pending_remove(name)
@@ -1730,8 +1803,10 @@ def retry_pending_invoices():
             result = _push_configured(frappe.get_doc("Sales Invoice", name), waiting, from_queue=True)
         finally:
             frappe.flags.tally_user = None
+        if result.get("stop"):
+            return  # Tally does not answer: next round
         if result.get("queued"):
-            break  # Tally still unreachable: next round
+            continue  # it stays in the queue
         if not result.get("ok") and not result.get("voucher_attempted") and "already in Tally" in result.get("error", ""):
             _pending_remove(name)
         if result.get("error") == OLD_POPUP:  # queued by the old popup: tell the user to press Sync again
