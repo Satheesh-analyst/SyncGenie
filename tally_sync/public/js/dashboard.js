@@ -312,7 +312,7 @@
         const count = action => rows.filter(row => row.action === action).length;
         draw_side("history", [["", "All", history_data?.rows && rows.length], ...Object.entries(ACTIONS).map(([key, [label, css]]) => [key, key === "note" ? "Notes" : label, history_data?.rows && count(key), css])]);
         if (!history_data?.rows) { if (history_data) $("#history .result").classList.add("busy"); return; }
-        $("#history .when").textContent = history_data.kept_days ? `History is kept for ${history_data.kept_days} days` : "";
+        $("#history .when").textContent = history_data.kept_days ? `Activity is kept for ${history_data.kept_days} days` : "";
         if (!rows.length) return put("history", notice(`Nothing happened to ${type_info(state.type)[0].toLowerCase()} on these dates.`));
 
         const bad = failing(docs), names = [...new Set(rows.map(row => row.company).filter(Boolean))].sort();
@@ -334,6 +334,21 @@
         const more = [...rest.map(line => line.replace(/^Configured values: /, "Sent: ")), row.erp_company && `ERPNext company: ${row.erp_company}`].filter(Boolean);
         return `<div>${esc(first)}</div>` + (more.length ? `<div class="more small">${more.map(line => `<div>${esc(line)}</div>`).join("")}</div>` : "");
     };
+    // The story of a document, step by step in time order: what happened in ERPNext, every try that failed, and what Tally did.
+    // ERPNext's own cancel is not a log entry; its first try follows at once, so that gives the time and the person.
+    const STEPS = { created: ["Created in Tally", "ok"], altered: ["Altered in Tally", "ok"], cancelled: ["Cancelled in Tally", "ok"], deleted: ["Deleted in Tally", ""], failed: ["Failed - error", "problem"], waiting: ["Waiting - error", "info"], note: ["Note", "info"] };
+    function steps_of(rows) {
+        const steps = [];
+        let cancelled = false, before = "";
+        [...rows].reverse().forEach(row => {
+            const did = row.was || row.action, [label, css] = STEPS[did];
+            const cancel = row.how === "Cancelled in ERPNext" || did === "cancelled" && row.how !== "Deleted in ERPNext";
+            if (cancel && !cancelled) { steps.push({ row, css: "", label: "Cancelled in ERPNext", how: "", erp: true }); cancelled = true; }
+            steps.push({ row, css, label, how: before === "waiting" ? "Automatic retry" : cancel ? "" : row.how });
+            before = did;
+        });
+        return steps;
+    }
     const no_company = '<span class="small">Not recorded</span>';
 
     const history_rows = () => {
@@ -370,9 +385,9 @@
                         <div>${places.map(esc).join("<br>") || no_company}</div>
                         <div>${act(doc.last)}<div class="small">${when(doc.last.time)}, ${esc(doc.last.user)}</div></div>
                         <div class="num${sent == null ? " empty" : ""}">${sent == null ? "" : `<div class="amount">${money(sent)}</div>`}</div>
-                        <button class="toggle" type="button" aria-expanded="false" aria-label="${esc(doc.name)}: ${many(doc.mine.length, "activity", "activities")}">${many(doc.mine.length, "activity", "activities")}${ARROW}</button></div>
-                        <div class="fold"><div><ul class="story">${doc.mine.map(row => `<li><div>${act(row)}<div class="small">${esc(row.how)}</div></div>
-                            <div>${when(row.time)}<div class="small">${esc(row.user)}</div></div><div><div>${esc(row.company)}${row.amount == null ? "" : ` <span class="amount">${money(row.amount)}</span>`}</div><div class="small">${details(row)}</div>${about.manager ? `<button class="btn link" type="button" data-do="details" data-log="${esc(row.log)}" data-name="${esc(row.name)}">Technical details</button>` : ""}</div></li>`).join("")}${
+                        <button class="toggle" type="button" aria-expanded="false" aria-label="${esc(doc.name)}: ${many(steps_of(doc.whole).length, "step")}">${many(steps_of(doc.whole).length, "step")}${ARROW}</button></div>
+                        <div class="fold"><div><ul class="story">${steps_of(doc.whole).map(({ row, css, label, how, erp }) => `<li><div>${badge(css, label)}<div class="small">${esc(how)}</div></div>
+                            <div>${when(row.time)}<div class="small">${esc(row.user)}</div></div><div>${erp ? `<div>${esc(row.erp_company)}</div>` : `<div>${esc(row.company)}${row.amount == null ? "" : ` <span class="amount">${money(row.amount)}</span>`}</div><div class="small">${details(row)}</div>${about.manager ? `<button class="btn link" type="button" data-do="details" data-log="${esc(row.log)}" data-name="${esc(row.name)}">Technical details</button>` : ""}`}</div></li>`).join("")}${
                                 doc.last.action === "failed" && ["Customer", "Item"].includes(state.type) ? `<li><div class="does"><button class="btn" type="button" data-do="send" data-type="${esc(state.type)}" data-name="${esc(doc.name)}">Send again</button></div></li>` : ""}</ul></div></div></div>`;
                 }).join(""));
         }).join("");
@@ -413,7 +428,7 @@
                 : '<div class="calm"><svg viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></svg><div><strong>All clear</strong><div class="small">Nothing failed and nothing is waiting. Invoices not sent yet are under <a href="#reconcile">Reconciliation</a>.</div></div></div>') +
             block("latest", "Today", today_rows.total, "", "", latest_rows.length ? table([["Time", "nowrap"], ["Action"], ["Document"], ["Party"], ["Company in Tally"], ["Amount sent", "num"], ["Who"]], latest_rows.map(row => [
                 clock(row.time.slice(11)), act(row), `<div class="name">${row.action === "deleted" ? esc(row.name) : link(row.doctype, row.name)}</div><div class="small">${esc(row.doctype)}</div>`, esc(row.party), esc(row.company) || no_company,
-                row.amount == null ? "" : `<div class="amount">${money(row.amount)}</div>`, esc(row.user)])) + '<div class="foot"><a class="btn link" href="#history">Open history</a></div>' : '<div class="calm"><div class="small">Nothing was sent today yet.</div></div>'));
+                row.amount == null ? "" : `<div class="amount">${money(row.amount)}</div>`, esc(row.user)])) + '<div class="foot"><a class="btn link" href="#history">Open activity</a></div>' : '<div class="calm"><div class="small">Nothing was sent today yet.</div></div>'));
     }
 
     // ---------------------------------------------------------------- Actions
@@ -446,7 +461,7 @@
         },
         csv_reconcile: () => save_csv(`Reconciliation ${compared.tally_company}.csv`, ["Invoice date", "Number", "Type", "Customer", "ERPNext state", "ERPNext amount", "Sent amount", "Sent at", "Sent by", "Tally state", "Tally amount", "Tally voucher ID", "Result", "Note"],
             reconcile_rows().map(row => [row.date, row.name || row.tally_number, type_of(row), row.party, row.erp_state, row.erp_amount, row.sent, row.sent_at, row.sent_by, row.tally_state, row.tally_amount, row.voucher_id, row.status, row.note])),
-        csv_history: () => save_csv(`Tally history ${type_info(chosen.history.type)[0]}.csv`, ["Time", "Action", "Document type", "Document", "Party", "Company in Tally", "ERPNext company", "Amount sent", "Voucher ID", "Who", "How", "Message"],
+        csv_history: () => save_csv(`Tally activity ${type_info(chosen.history.type)[0]}.csv`, ["Time", "Action", "Document type", "Document", "Party", "Company in Tally", "ERPNext company", "Amount sent", "Voucher ID", "Who", "How", "Message"],
             history_rows().map(row => [row.time, action_text(row), row.doctype, row.name, row.party, row.company, row.erp_company, row.amount, row.voucher_id, row.user, row.how, row.message])),
     };
     const after_send = () => Promise.all([current === "history" && load_history(), current === "overview" ? load_overview() : check_failures()]);

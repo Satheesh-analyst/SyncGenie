@@ -1,6 +1,6 @@
 # Tally Sync
 
-Live sync from ERPNext to TallyPrime, with reconciliation and history. For Frappe and ERPNext v15 and v16.
+Live sync from ERPNext to TallyPrime, with reconciliation and activity. For Frappe and ERPNext v15 and v16.
 
 Tally is a trademark of Tally Solutions Pvt. Ltd. This app is not made or endorsed by them.
 
@@ -76,7 +76,7 @@ To go back: `rm -rf apps/tally_sync`, `cp -r ~/tally_sync_before_2.0 apps/tally_
 
 | Role | Access |
 |---|---|
-| Accounts User | Overview, reconciliation, history, company status. Send again a failed document. |
+| Accounts User | Overview, reconciliation, activity, company status. Send again a failed document. |
 | Accounts Manager | The same, and allow an invoice to be sent again |
 | Tally Manager, System Manager | Everything, with setup and technical details |
 

@@ -410,10 +410,10 @@
       <section class="card"><header><h2>Connection</h2></header><div class="pad grid2">${inp("tally_url", "Tally address", "Keep this on a private network. Tally has no password on this port.")}${inp("timeout", "Wait for Tally (seconds)", "", "number")}
         <label class="f"><span>Tally version</span><select data-ch="set" data-key="ledger_format">${["TallyPrime 3 or later", "Older"].map(o => `<option ${s.ledger_format === o ? "selected" : ""}>${o}</option>`).join("")}</select></label></div></section>
       <section class="card"><header><h2>Names in Tally</h2></header><div class="pad grid2">${inp("round_off_ledger", "Round off ledger")}${inp("godown", "Default godown")}${inp("customer_group", "Group for customers")}${inp("sales_voucher_type", "Voucher type for sales invoices")}${inp("credit_note_voucher_type", "Voucher type for credit notes")}${inp("discount_ledger", "Discount ledger", "Used by the document types under More documents only.")}</div></section>
-      <section class="card"><header><h2>When sending fails, and history</h2></header>
+      <section class="card"><header><h2>When sending fails, and activity</h2></header>
         <div class="li"><span class="grow">Try again every 10 minutes</span>${sw("setFlag", s.auto_retry, "Try again every 10 minutes", 'data-key="auto_retry"')}</div>
         <div class="li"><span class="grow">Tell the person who saved the document</span>${sw("setFlag", s.notify_user, "Tell the person who saved the document", 'data-key="notify_user"')}</div>
-        <div class="pad grid2" style="border-top:1px solid var(--line)">${inp("max_attempts", "Stop after this many tries", "", "number")}${inp("keep_logs_days", "Keep technical details (days)", "", "number")}${inp("keep_history_days", "Keep history (days)", "0 keeps it for good", "number")}</div></section>
+        <div class="pad grid2" style="border-top:1px solid var(--line)">${inp("max_attempts", "Stop after this many tries", "", "number")}${inp("keep_logs_days", "Keep technical details (days)", "", "number")}${inp("keep_history_days", "Keep activity (days)", "0 keeps it for good", "number")}</div></section>
       <div class="savebar"><span class="grow"></span><button class="btn pri" data-act="setSave">Save</button></div>`);
   }
   change.live = async el => {
