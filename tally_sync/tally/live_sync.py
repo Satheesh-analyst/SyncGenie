@@ -2080,9 +2080,10 @@ def _choice_key(name):
 
 @frappe.whitelist()
 def voucher_state(invoice):
-    """For the Client Script, before a delete: is this invoice in Tally? Tally is not contacted."""
+    """For the Client Script (status text, and before a delete): is this invoice in Tally, or waiting? Tally is not contacted."""
     frappe.has_permission("Sales Invoice", "read", doc=invoice, throw=True)
-    return _voucher_state(invoice)
+    state, waits = _voucher_state(invoice), lambda key: bool(_cache().hget(key, invoice))
+    return {**state, "waiting": waits(_PENDING_KEY), "cancel_waiting": waits(_CANCEL_KEY), "reason": last_error("Sales Invoice", invoice) or ""}
 
 
 def _voucher_state(invoice):

@@ -186,7 +186,7 @@ def custom(dt, *fields): SCHEMA[dt]["fields"] += [list(f) for f in fields]
 for dt in ("Customer", "Supplier"): custom(dt, ("gstin", "Data", "", "GSTIN / UIN"), ("gst_category", "Select", "", "GST Category"), ("pan", "Data", "", "PAN"))
 custom("Address", ("gstin", "Data", "", "Party GSTIN"), ("gst_category", "Select", "", "GST Category"))
 custom("Item", ("gst_hsn_code", "Link", "GST HSN Code", "HSN/SAC"))
-for dt, fields in {"Error Log": ("method", "error"), "Client Script": ("dt", "enabled", "script"), "User": ("full_name",), "Deleted Document": ("deleted_doctype", "deleted_name"), "Module Def": ("module_name", "app_name"),
+for dt, fields in {"Error Log": ("method", "error"), "Client Script": ("dt", "enabled", "script"), "User": ("full_name",), "Deleted Document": ("deleted_doctype", "deleted_name"), "Module Def": ("module_name", "app_name"), "Comment": ("comment_type", "reference_doctype", "reference_name", "content"),
                    "Lead": ("lead_name", "company", "mobile_no", "phone", "whatsapp_no", "email_id", "website")}.items():
     SCHEMA.setdefault(dt, {"module": "Core", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": []}); have = {f[0] for f in SCHEMA[dt]["fields"]}
     SCHEMA[dt]["fields"] += [[f, "Check" if f == "enabled" else "Data", "", f] for f in fields if f not in have]
@@ -342,6 +342,7 @@ def exists(dt, name):
 
 
 def get_value(dt, name, field, as_dict=False):
+    if isinstance(name, dict): name = exists(dt, name)
     if isinstance(field, list):
         row = DB.get(dt, {}).get(name)
         return AttrDict({f: get_value(dt, name, f) for f in field}) if row else None

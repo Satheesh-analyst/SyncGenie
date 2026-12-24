@@ -11,10 +11,39 @@
     frappe.ui.form.on("Sales Invoice", {
         refresh(frm) {
             if (!frappe.boot.tally_sync?.invoices) return;
-            if (frm.doc.docstatus === 1) frm.add_custom_button(__("Sync"), () => open_popup(frm));
+            frm.tally_sync_button = frm.doc.docstatus === 1 ? frm.add_custom_button(__("Sync"), () => open_popup(frm)) : null;
+            if (frm.doc.docstatus) show_status(frm);
             ask_before_delete(frm);
         }
     });
+
+    // ==================== STATUS next to the Sync button: Synced / Waiting / Not synced ====================
+    async function show_status(frm) {
+        const name = frm.doc.name, submitted = frm.doc.docstatus === 1;
+        let voucher;
+        try {
+            voucher = (await frappe.call({ method: METHOD + "voucher_state", args: { invoice: name }, silent: true })).message || {};
+        } catch (error) {
+            return; // no status is better than an error on every invoice
+        }
+        const toolbar = $(frm.page.inner_toolbar);
+        if (frm.doc.name !== name || frm.is_new()) return;
+        const place = `${voucher.company || "Tally"}${voucher.voucher_id ? `, voucher ID ${voucher.voucher_id}` : ""}`;
+        const [text, color, title] = submitted
+            ? voucher.in_tally && !voucher.cancelled ? ["Synced", "green", `In Tally: ${place}`]
+                : voucher.waiting ? ["Waiting", "orange", `${voucher.reason || "Tally was not available."} It is sent automatically.`]
+                : voucher.reason ? ["Not synced", "red", voucher.reason] : []
+            : voucher.cancel_waiting ? ["Waiting to cancel in Tally", "orange", "It is cancelled automatically when Tally is available."]
+                : voucher.in_tally && voucher.cancelled ? ["Cancelled in Tally", "gray", `In Tally: ${place}`] : [];
+        toolbar.find(".tally-status").remove();
+        const button = $(frm.tally_sync_button || []), done = text === "Synced";
+        button.prop("disabled", done).css({ opacity: done ? 0.45 : "", pointerEvents: done ? "none" : "" }).attr("title", done ? "Already in Tally" : "");
+        if (!text) return;
+        const label = $('<span class="tally-status"></span>').text(text).attr("title", title)
+            .css({ alignSelf: "center", whiteSpace: "nowrap", fontSize: "12px", fontWeight: 500, margin: "0 4px", color: `var(--text-on-${color}, ${color})` });
+        if (submitted && button.length) label.insertBefore(button); else label.prependTo(toolbar);
+        if (color === "orange") setTimeout(() => { if (label[0].isConnected && frm.doc.name === name) show_status(frm); }, 20000); // the queue may have sent it
+    }
 
     // ==================== DELETE: first ask what happens to the voucher in Tally ====================
     // (Cancel needs nothing here: the server cancels the voucher in Tally and tells the user.)
@@ -360,6 +389,7 @@
                 });
             } finally {
                 syncing = false;
+                show_status(frm);
                 button.text(__("Sync"));
                 inputs.prop("disabled", false);
                 show();
