@@ -579,7 +579,7 @@
     // Mobile only: the closed filter bar says what is chosen
     function filter_text(tab) {
         const form = $(`#${tab} form`), of = name => form.elements[name]?.value || "";
-        $(`#${tab} .filter_button span`).textContent = [of("company"), `${day(of("from_date"))} to ${day(of("to_date"))}`].filter(Boolean).join(", ");
+        $(`#${tab} .filter_button span`).textContent = [of("company"), of("from_date") === of("to_date") ? day(of("from_date")) : `${day(of("from_date"))} to ${day(of("to_date"))}`].filter(Boolean).join(", ");
     }
     const open_filters = (tab, open) => {
         $(`#${tab} .filters`).classList.toggle("open", open);
@@ -643,9 +643,7 @@
 
     $("#site").textContent = SITE;
     document.title = `Tally Sync Master Dashboard - ${SITE}`;
-    const today = new Date(), week = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 7);
-    $$('[name="to_date"]').forEach(box => { box.value = iso(today); });
-    $$('[name="from_date"]').forEach(box => { box.value = iso(week); });
+    $$('[name="from_date"], [name="to_date"]').forEach(box => { box.value = iso(new Date()); }); // every filter starts on today
     filter_text("history");
 
     // What setup.js uses
