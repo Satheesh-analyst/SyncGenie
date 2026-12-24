@@ -183,6 +183,14 @@ tbody tr:hover { background: #f5f9ff; }
 .alert_list li > .small:last-child { grid-column: 1 / -1; }
 .alert_list .go { padding: 4px 11px; border: 1px solid #c3cfdf; border-radius: 8px; background: var(--panel); color: var(--accent); font-size: 13px; font-weight: 600; transition: background var(--ease); }
 .alert_list .go:hover { background: var(--accent-soft); }
+.alert_does { display: flex; align-items: center; gap: 6px; }
+.bin { width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--muted); line-height: 0; transition: background var(--ease), color var(--ease); }
+.bin:hover { background: var(--problem-soft); color: var(--problem); }
+.bin svg { width: 18px; height: 18px; }
+.alert_text { padding: 5px 8px; border: 0; border-radius: 7px; background: none; color: var(--accent); font-size: 13px; font-weight: 600; }
+.alert_text:hover { background: var(--accent-soft); }
+.alert_head .alert_text { margin-left: auto; }
+.alert_back { padding: 8px 12px; border-top: 1px solid var(--line); }
 .alert_none { padding: 26px 18px; text-align: center; color: var(--muted); }
 @keyframes show { from { opacity: 0; transform: translateY(8px); } }
 .bone { height: 16px; border-radius: 7px; margin: 20px; background: linear-gradient(90deg, #e9eef5 25%, #f7f9fc 50%, #e9eef5 75%) 0 0 / 300% 100%; animation: bone 1.4s linear infinite; }

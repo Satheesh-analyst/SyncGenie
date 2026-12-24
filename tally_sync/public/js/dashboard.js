@@ -478,7 +478,18 @@
     let failures = null; // [{ doctype, name, party, message, time }], newest first
     const bell = $(".bell"), alert_box = $(".alert_box");
 
+    // Alerts the user cleared with the dustbin, kept in this browser: another reason, or a failure after it worked, shows again
+    const BIN = '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4.500h4V7M7 7l1 13h8l1-13M10.500 11v5.500M13.500 11v5.500"/></svg>';
+    const CLEARED = "tally_sync_cleared_alerts", alert_key = row => [row.doctype, row.name, row.message].join("|");
+    const read_cleared = () => { try { return JSON.parse(localStorage.getItem(CLEARED)) || []; } catch (error) { return cleared_here; } };
+    const keep_cleared = keys => { cleared_here = keys; try { localStorage.setItem(CLEARED, JSON.stringify(keys)); } catch (error) { /* kept until the page closes */ } };
+    let cleared_here = [], every_failure = [];
+
     function show_failures(list) {
+        every_failure = list;
+        const keys = new Set(list.map(alert_key)), cleared = read_cleared().filter(key => keys.has(key)); // solved ones are forgotten
+        keep_cleared(cleared);
+        list = list.filter(row => !cleared.includes(alert_key(row)));
         const known = new Set((failures || []).map(row => row.doctype + row.name)), is_new = list.some(row => !known.has(row.doctype + row.name));
         failures = list;
         $(".alerts").hidden = false;
@@ -487,13 +498,22 @@
         bell.setAttribute("aria-label", list.length ? `${many(list.length, "failed document")}. Show them` : "No failed documents");
         if (is_new) { bell.classList.remove("ring"); void bell.offsetWidth; bell.classList.add("ring"); }
         const top = $(".alert_list", alert_box)?.scrollTop || 0;
-        alert_box.innerHTML = `<div class="alert_head"><strong>Not in Tally</strong>${list.length ? `<span class="badge problem">${list.length}</span>` : ""}</div><div class="alert_list">` + (!list.length ? '<div class="alert_none">Nothing failed.</div>' :
+        alert_box.innerHTML = `<div class="alert_head"><strong>Not in Tally</strong>${list.length ? `<span class="badge problem">${list.length}</span><button class="alert_text" type="button" data-clear="">Clear all</button>` : ""}</div><div class="alert_list">` + (!list.length ? `<div class="alert_none">${cleared.length ? "No new alerts." : "Nothing failed."}</div>` :
             [...group_by(list, row => row.doctype)].map(([type, mine]) => `<h3>${esc(type_info(type)[0])} (${mine.length})</h3><ul>${mine.map(row => `<li>
                 <div><div class="name" style="white-space:normal">${link(type, row.name)}</div><div class="small">${row.party ? esc(row.party) + ", " : ""}${when(row.time)}</div></div>
-                <div>${task_button(row)}</div>
-                <div class="small">${esc(row.message.split("\n")[0])}</div></li>`).join("")}</ul>`).join("")) + "</div>" + (list.length ? '<div class="foot"><a class="btn link" href="#overview">Open Overview</a></div>' : "");
+                <div class="alert_does">${task_button(row)}<button class="bin" type="button" data-clear="${esc(alert_key(row))}" aria-label="Clear the alert of ${esc(row.name)}" title="Clear this alert">${BIN}</button></div>
+                <div class="small">${esc(row.message.split("\n")[0])}</div></li>`).join("")}</ul>`).join("")) + "</div>" + (cleared.length ? `<div class="alert_back"><button class="alert_text" type="button" data-bring_back>Show ${many(cleared.length, "cleared alert")}</button></div>` : "") + (list.length ? '<div class="foot"><a class="btn link" href="#overview">Open Overview</a></div>' : "");
         if ($(".alert_list", alert_box)) $(".alert_list", alert_box).scrollTop = top;
     }
+    alert_box.addEventListener("click", async event => {
+        const button = event.target.closest("[data-clear], [data-bring_back]");
+        if (!button) return;
+        const key = button.dataset.clear, going = key === undefined ? [] : key ? [button.closest("li")] : $$("li", alert_box);
+        await Promise.all(going.map(line => line.animate({ opacity: 0, transform: "translateX(40px)" }, { duration: 200, easing: "ease-in", fill: "forwards" }).finished));
+        keep_cleared(key === undefined ? [] : key ? [...read_cleared(), key] : every_failure.map(alert_key));
+        show_failures(every_failure);
+        alert_box.focus({ preventScroll: true });
+    });
     const open_bell = open => { alert_box.classList.toggle("open", open); bell.setAttribute("aria-expanded", open); };
     bell.addEventListener("click", () => { const open = !alert_box.classList.contains("open"); open_bell(open); if (open) { alert_box.focus({ preventScroll: true }); check_failures(); } });
     document.addEventListener("pointerdown", event => { if (!event.target.closest(".alerts, dialog")) open_bell(false); });
