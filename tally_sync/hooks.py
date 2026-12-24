@@ -1,5 +1,5 @@
 app_name = "tally_sync"
-app_title = "Tally Sync"
+app_title = "SyncGenie"
 app_publisher = "Your Company"
 app_description = "Live sync from ERPNext to TallyPrime, with reconciliation and history"
 app_email = "support@example.com"
@@ -9,8 +9,8 @@ add_to_apps_screen = [
     {
         "name": "tally_sync",
         "logo": "/assets/tally_sync/images/logo.svg",
-        "title": "Tally Sync",
-        "route": "/tally",
+        "title": "SyncGenie",
+        "route": "/syncgenie",
         "has_permission": "tally_sync.api.has_app_permission",
     }
 ]
@@ -41,7 +41,7 @@ doc_events = {
     "Address": _SAVE,
     "Contact": _SAVE,
     "Bank Account": _SAVE,
-    "Item": {"after_insert": "tally_sync.events.on_document"},  # new items only
+    "Item": {"after_insert": "tally_sync.events.on_document", "after_rename": "tally_sync.events.on_rename"},  # new items only
     "Sales Invoice": {
         "on_cancel": "tally_sync.events.on_document",
         "on_trash": "tally_sync.events.on_document",

@@ -34,6 +34,8 @@ def legacy(key):
         return ledger_map() or None
     if key == "tally_ledger_format":
         return "legacy" if s.ledger_format == "Older" else "new"
+    if key == "tally_rename_items":
+        return cint(s.rename_items)
     if key.startswith("tally_sync_"):  # tally_sync_customers / _items / _invoices
         return cint(cint(s.enabled) and cint(s.get(key[len("tally_"):])))
     field = {"tally_url": "tally_url", "tally_timeout": "timeout", "tally_round_off_ledger": "round_off_ledger",

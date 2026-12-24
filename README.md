@@ -1,4 +1,4 @@
-# Tally Sync
+# SyncGenie
 
 Live sync from ERPNext to TallyPrime, with reconciliation and activity. For Frappe and ERPNext v15 and v16.
 
@@ -36,7 +36,7 @@ bench restart
 
 From a git repository, `bench get-app <address>` replaces the first four commands after `cd`.
 
-Then open **Tally Sync** on the apps screen, or `/tally`. Setup has three steps: the Tally address, your companies, and what to send.
+Then open **SyncGenie** on the apps screen, or `/tally`. Setup has three steps: the Tally address, your companies, and what to send.
 
 ## Upgrade from the single-file version
 

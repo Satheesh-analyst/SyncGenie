@@ -24,6 +24,7 @@
   "sync_customers",
   "sync_items",
   "sync_invoices",
+  "rename_items",
   "customer_companies",
   "sb1",
   "companies",
@@ -149,6 +150,12 @@
    "fieldname": "sync_invoices",
    "fieldtype": "Check",
    "label": "Sales invoices and credit notes",
+   "default": "1"
+  },
+  {
+   "fieldname": "rename_items",
+   "fieldtype": "Check",
+   "label": "Rename items in Tally too",
    "default": "1"
   },
   {

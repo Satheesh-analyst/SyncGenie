@@ -1,4 +1,4 @@
-/* Tally Sync: the page frame and the dashboard (overview, reconciliation, history, company status).
+/* SyncGenie: the page frame and the dashboard (overview, reconciliation, history, company status).
    Plain JavaScript, so no build step is needed. The setup screens are in setup.js, loaded for managers only. */
 (() => {
     "use strict";
@@ -662,7 +662,7 @@
     $("#companies .primary").addEventListener("click", load_companies);
 
     $("#site").textContent = SITE;
-    document.title = `Tally Sync Master Dashboard - ${SITE}`;
+    document.title = `SyncGenie - ${SITE}`;
     $$('[name="from_date"], [name="to_date"]').forEach(box => { box.value = iso(new Date()); }); // every filter starts on today
     filter_text("history");
 
@@ -681,7 +681,7 @@
         if (!about.ready) {
             if (window.TallySetup) return route();
             mark("overview");
-            put("overview", notice("Tally Sync is not set up yet. Ask your Tally Manager to finish the setup."));
+            put("overview", notice("SyncGenie is not set up yet. Ask your Tally Manager to finish the setup."));
             $(".tally").innerHTML = '<span class="dot"></span><span>Not set up yet</span>';
             return;
         }

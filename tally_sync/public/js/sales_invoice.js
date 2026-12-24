@@ -349,7 +349,7 @@
         dialog.set_primary_action(__("Sync"), async () => {
             if (syncing || !payload) return;
             if (!tally_company) {
-                return frappe.msgprint({ title: "Company not linked", indicator: "red", message: `${escape(doc.company)} is not linked to a Tally company. Nothing was sent. A Tally Manager can link it in Tally Sync > Link companies.` });
+                return frappe.msgprint({ title: "Company not linked", indicator: "red", message: `${escape(doc.company)} is not linked to a Tally company. Nothing was sent. A Tally Manager can link it in SyncGenie > Link companies.` });
             }
             const button = dialog.get_primary_btn(), inputs = wrapper.find("input"), sending = payload;
             syncing = true;

@@ -37,11 +37,12 @@ DEFAULTS = {
     "tally_sync_items": 1,
     "tally_sync_invoices": 1,
     # ERPNext company -> Tally company, matched on the start of the name, so "ABC TRADERS" finds
-    # "ABC TRADERS PVT LTD - FY 2026-27" and next year's company too. Set in Tally Sync > Companies.
+    # "ABC TRADERS PVT LTD - FY 2026-27" and next year's company too. Set in SyncGenie > Link companies.
     "tally_company_match": {},
     # Sales Invoice goes to Tally only from the Sync button (push_configured_invoice).
     # 1 = also send automatically on submit (old behaviour).
     "tally_invoice_auto_sync": 0,
+    "tally_rename_items": 1,
     # Which Tally companies get a customer: "lead" = the company of the customer's Lead, "all" = every linked company
     "tally_customer_rule": "lead",
 }
@@ -67,7 +68,7 @@ def app_setting(key):
 
 
 def conf(key):
-    value = app_setting(key)  # the Tally Sync app's screen, then site_config, then DEFAULTS
+    value = app_setting(key)  # the SyncGenie app's screen, then site_config, then DEFAULTS
     if value is None:
         value = frappe.conf.get(key)
     return DEFAULTS.get(key) if value is None else value
@@ -77,7 +78,7 @@ def get_url():
     url = conf("tally_url")
     if not url:
         raise TallyError(
-            "The Tally address is not set. Set it in Tally Sync > Settings.",
+            "The Tally address is not set. Set it in SyncGenie > Settings.",
             fatal=True,
         )
     return url.rstrip("/")
@@ -168,7 +169,7 @@ def get_company(erp_company=None):
     if mapping:
         raise TallyError(f"ERPNext company '{erp_company}' is not mapped in tally_companies.")
     raise TallyError(
-        "No Tally company is linked. Link one on the Link companies page of Tally Sync.",
+        "No Tally company is linked. Link one on the Link companies page of SyncGenie.",
         fatal=True,
     )
 
@@ -487,8 +488,10 @@ def handle(doc, method=None):
         return {"on_cancel": _on_cancel, "on_trash": _on_trash, "after_delete": _after_delete}[method](doc)
     if doc.get("disabled"):
         return
-    if doctype == "Item" and method != "after_insert" and not (getattr(doc, "flags", None) or {}).get("in_insert"):
-        return  # only a new item goes to Tally; a later save changes nothing there
+    if doctype == "Item":
+        if method != "after_insert" and not (getattr(doc, "flags", None) or {}).get("in_insert"):
+            return  # only a new item goes to Tally; a later save changes nothing there
+        _name_is_new(doc.name)
     if doctype == "Sales Invoice" and (
         doc.docstatus != 1 or doc.get("is_return") or not cint(conf("tally_invoice_auto_sync"))
     ):
@@ -497,7 +500,9 @@ def handle(doc, method=None):
 
 
 def handle_rename(doc, method=None, old=None, new=None, merge=False):
-    """after_rename hook (Customer): rename the Tally ledger so its balance follows."""
+    """after_rename hook (Customer, Item): rename it in Tally so its balance or stock follows."""
+    if doc.doctype == "Item" and enabled("items") and conf("tally_rename_items"):
+        frappe.enqueue(f"{__name__}.rename_item", queue="short", enqueue_after_commit=True, old=old, new=new, merge=merge)
     if doc.doctype == "Customer" and enabled("customers"):
         frappe.enqueue(
             f"{__name__}.rename_customer",
@@ -1091,11 +1096,70 @@ def push_item(item_code):
     return {"ok": not errors, "companies": results, "fatal": fatal, "company_error": company_error}
 
 
+# Items renamed in ERPNext: new name -> the names it had. A company that was closed at that moment still has the old name;
+# its stock item is renamed when the item is needed there, instead of creating a second one.
+_RENAMED_KEY = "tally_sync_renamed::Item"
+
+
+def _old_names(name):
+    return json.loads(_text(_cache().hget(_RENAMED_KEY, name)) or "[]")
+
+
+def _name_is_new(name):
+    """A new item got a name that another item had before: that name now belongs to the new item."""
+    for key in map(_text, _cache().hkeys(_RENAMED_KEY) or []):
+        names = _old_names(key)
+        if name in names:
+            _cache().hset(_RENAMED_KEY, key, json.dumps([n for n in names if n != name]))
+
+
+def _rename_stock_item(name, company, have_items):
+    """True when this company had the item under an earlier name, which is changed now."""
+    old = next((n for n in reversed(_old_names(name)) if n.lower() in have_items), None)
+    if not old:
+        return False
+    result, xml, text = import_masters(f'<STOCKITEM NAME="{esc(old)}" ACTION="Alter"><NAME.LIST TYPE="String"><NAME>{esc(name)}</NAME></NAME.LIST></STOCKITEM>', company)
+    if not result["ok"]:
+        raise TallyError(f"Renaming stock item '{old}' to '{name}' failed: {result['error']}", xml, text)
+    log_sync("Item", name, company, "Success", "renamed", f"Stock item renamed '{old}' -> '{name}' in '{company}'.", xml, text)
+    return True
+
+
+@_in_turn
+def rename_item(old, new, merge=False):
+    """Rename the stock item in every linked company that is open, so its stock and vouchers stay together."""
+    if merge:
+        log_failure(f"Tally sync failed: Item {new}", TallyError(f"Item '{old}' was merged into '{new}' in ERPNext. Tally still has both: merge them there by hand."), None, "Item", new)
+        return
+    _cache().hset(_RENAMED_KEY, new, json.dumps([n for n in _old_names(old) if n != new] + [old]))
+    _cache().hdel(_RENAMED_KEY, old)
+    frappe.db.commit()
+    open_now, waiting = [], []
+    try:
+        open_now = list_open_companies()
+    except TallyError:
+        pass  # Tally is off: renamed later, see _RENAMED_KEY
+    for target in tally_companies() if not _match_map() else list(dict.fromkeys(_match_map().values())):
+        try:
+            company = resolve_open(target, open_now)
+            have = fetch_names("StockItem", company)
+            if new.lower() not in have:
+                _rename_stock_item(new, company, have)
+        except TallyError:
+            waiting.append(target)
+    if waiting:
+        _log(title=f"Tally sync note: Item {new}", reference_doctype="Item", reference_name=new,
+             message=f"Renamed from '{old}'. {', '.join(waiting)} could not be reached: it is renamed there when the item is used next.")
+        frappe.db.commit()
+
+
 def create_item(doc, company):
     """Unit and stock group first (if missing), then the stock item. Verified by reading back."""
     have_items = fetch_names("StockItem", company)
     if doc.name.lower() in have_items:
         return "exists"
+    if _rename_stock_item(doc.name, company, have_items):
+        return "renamed"
 
     have_units, have_groups = fetch_names("Unit", company), fetch_names("StockGroup", company)
     units, groups, created = [], [], []
@@ -1313,7 +1377,7 @@ def check_invoice_masters(doc, company, lines):
     if missing:
         raise _waits(TallyError(
             f"Missing in Tally company '{company}': " + "; ".join(missing)
-            + ". Create them in Tally, or type their Tally names on the Ledgers page of Tally Sync."
+            + ". Create them in Tally, or type their Tally names on the Ledgers page of SyncGenie."
         ), person=True)
 
     vtype = _voucher_type(doc)
@@ -1464,7 +1528,7 @@ def push_configured_invoice(payload):
                 "error": "You need submit permission on Sales Invoice to sync it to Tally."}
     if not enabled("invoices"):
         return {"ok": False, "voucher_attempted": False,
-                "error": "Sending invoices to Tally is switched off in Tally Sync."}
+                "error": "Sending invoices to Tally is switched off in SyncGenie."}
     return _push_configured(doc, data)
 
 
@@ -1482,9 +1546,14 @@ def _push_configured(doc, data, from_queue=False):
         if "taxes" not in data:
             raise TallyError(OLD_POPUP)
         if _synced_before(name):
+            if (voucher_memory(name) or {}).get("cancelled"):  # ERPNext gave the number of a deleted invoice to this one
+                raise TallyError(
+                    f"Tally still has a cancelled voucher with the number {name}, from an earlier document that was deleted in ERPNext. "
+                    "Delete that voucher in Tally, then choose Allow sending again on the Reconciliation page of SyncGenie."
+                )
             raise TallyError(
                 f"{name} is already in Tally. To send it again, delete that voucher in Tally first, "
-                "then choose Allow sending again on the Reconciliation page of Tally Sync."
+                "then choose Allow sending again on the Reconciliation page of SyncGenie."
             )
         lines = configured_lines(doc, data)  # validates the payload; raises on any mismatch
     except TallyError as e:

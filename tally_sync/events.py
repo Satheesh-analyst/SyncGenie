@@ -43,7 +43,7 @@ def _while_paused(doc, method):
         if not memory or memory.get("missing"):
             return
         if method == "on_trash":
-            frappe.throw(_("{0} is in Tally, and live sync is paused. Switch live sync on in Tally Sync first. Nothing was deleted.").format(doc.name),
+            frappe.throw(_("{0} is in Tally, and live sync is paused. Switch live sync on in SyncGenie first. Nothing was deleted.").format(doc.name),
                          title=_("Live sync is paused"))
         if method == "on_cancel" and not memory.get("cancelled"):
             tally._cache().hset(tally._CANCEL_KEY, doc.name, frappe.session.user)

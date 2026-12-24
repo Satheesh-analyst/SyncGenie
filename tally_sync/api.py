@@ -7,7 +7,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint
 
-from tally_sync import __version__, activity, engine, settings
+from tally_sync import __version__, activity, check, engine, settings
 from tally_sync.tally import dashboard
 from tally_sync.tally import live_sync as tally
 from tally_sync.tally.live_sync import TallyError
@@ -19,7 +19,7 @@ DASHBOARD_ROLES = dashboard.PAGE_ROLES
 LAYOUT = ("Section Break", "Column Break", "Tab Break", "HTML", "Button", "Heading", "Fold", "Image", "Password", "Signature", "Geolocation", "Table", "Table MultiSelect")
 HIDDEN_MODULES = ("Core", "Custom", "Desk", "Email", "Automation", "Printing", "Website", "Workflow", "Integrations", "Social", "Tally Sync")
 SETTING_FIELDS = ("enabled", "tally_url", "timeout", "auto_retry", "max_attempts", "keep_logs_days", "notify_user", "round_off_ledger", "discount_ledger", "godown", "ledger_format",
-                  "customer_group", "sales_voucher_type", "credit_note_voucher_type", "keep_history_days", "sync_customers", "sync_items", "sync_invoices", "customer_companies")
+                  "customer_group", "sales_voucher_type", "credit_note_voucher_type", "keep_history_days", "sync_customers", "sync_items", "sync_invoices", "customer_companies", "rename_items")
 
 
 def has_app_permission():
@@ -141,7 +141,7 @@ def bootstrap():
     s, linked = settings.get(), {r.company: r for r in settings.get().get("companies") or []}
     companies = frappe.get_all("Company", fields=["name", "abbr"], order_by="name")
     return {
-        "settings": {f: s.get(f) for f in SETTING_FIELDS},
+        "settings": {f: s.get(f) for f in SETTING_FIELDS}, "server_ip": check.tailscale_ip(),
         "companies": [{"company": c["name"], "abbr": c["abbr"], "tally_company": (linked[c["name"]].tally_company or "") if c["name"] in linked else "",
                        "enabled": cint(linked[c["name"]].enabled) if c["name"] in linked else 0} for c in companies],
         "mappings": mapping_list(), "catalogue": public_catalogue(),
@@ -187,6 +187,13 @@ def _without_year(name):
     """'ABC TRADERS PVT LTD - FY 2026-27' -> 'ABC TRADERS PVT LTD': next year's company is found too."""
     cut = re.search(r"\s*[-(,]?\s*(\bFY\b|\bF\.Y\.|\bfrom\b|\(?\b20\d\d\b).*$", " ".join((name or "").split()), re.I)
     return (name[: cut.start()].strip() if cut and cut.start() else name) if " ".join(name.split()) == name else name
+
+
+@frappe.whitelist(methods=["POST"])
+def check_everything():
+    """The System check page: is the app complete on this server, and where does the way to Tally end?"""
+    only_managers()
+    return {"app": check.app(), "connection": check.connection(), "server_ip": check.tailscale_ip()}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -457,7 +464,7 @@ def send(doctype, name):
     doc = frappe.get_doc(doctype, name)
     doc.check_permission("submit" if frappe.get_meta(doctype).is_submittable else "write")
     if not cint(settings.get().enabled):
-        frappe.throw(_("Live sync is paused in Tally Sync."))
+        frappe.throw(_("Live sync is paused in SyncGenie."))
     results = []
     for m in engine.active_mappings().get(doctype, []):
         results += engine.run(m["name"], doctype, name)

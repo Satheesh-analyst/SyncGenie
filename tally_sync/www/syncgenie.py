@@ -8,7 +8,7 @@ no_cache = 1
 
 def get_context(context):
     if frappe.session.user == "Guest":
-        frappe.local.flags.redirect_location = "/login?redirect-to=/tally"
+        frappe.local.flags.redirect_location = "/login?redirect-to=/syncgenie"
         raise frappe.Redirect
     if not has_app_permission():
         raise frappe.PermissionError("Ask your administrator for an Accounts role, or the Tally Manager role.")

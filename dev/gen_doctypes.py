@@ -28,7 +28,7 @@ dt("Tally Sync Settings", [
     f("customer_group", "Data", "Group for customers", default="Sundry Debtors"), f("sales_voucher_type", "Data", default="Sales"),
     f("credit_note_voucher_type", "Data", default="Credit Note"), f("keep_history_days", "Int", "Keep history (days)", description="0 = for good", default="0"),
     f("sb0", "Section Break", "Built-in documents"), f("sync_customers", "Check", "Customers", default="1"), f("sync_items", "Check", "Items", default="1"),
-    f("sync_invoices", "Check", "Sales invoices and credit notes", default="1"),
+    f("sync_invoices", "Check", "Sales invoices and credit notes", default="1"), f("rename_items", "Check", "Rename items in Tally too", default="1"),
     f("customer_companies", "Select", "A new customer goes to", options="All linked companies\nThe company of the customer's Lead", default="All linked companies"),
     f("sb1", "Section Break", "Companies"), f("companies", "Table", options="Tally Company Link"),
     f("sb2", "Section Break", "Ledger names"), f("ledger_map", "Table", options="Tally Ledger Map")], issingle=1)

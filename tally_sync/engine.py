@@ -17,6 +17,7 @@ from tally_sync.targets import TARGETS, target_fields
 
 ACTIVE = "tally_sync_active_mappings"
 CORE = ("Customer", "Item", "Sales Invoice")
+HEARTBEAT = "tally_sync_heartbeat"
 ADDRESS = "@address"  # virtual link: the primary address of a Customer, Supplier, ...
 # Worked-out values, offered next to the real fields when the DocType has what they need
 VIRTUAL = {"@total": ("Final total (rounded)", "base_grand_total"), "@round_off": ("Round off to the final total", "base_grand_total"),
@@ -245,7 +246,7 @@ def companies_for(mapping, doc):
 def tally_company(company, open_now=None):
     linked = settings.linked_companies()
     if company not in linked:
-        raise tally._company_error(f"ERPNext company '{company or '(none)'}' is not linked to a Tally company. Nothing was sent. Link it in Tally Sync > Companies.")
+        raise tally._company_error(f"ERPNext company '{company or '(none)'}' is not linked to a Tally company. Nothing was sent. Link it in SyncGenie > Link companies.")
     return tally.resolve_open(linked[company], open_now if open_now is not None else tally.list_open_companies())
 
 
@@ -363,7 +364,7 @@ def sync(mapping, doc, company, cancel=0, force=0, old_name=None, chain=()):
             message += " The voucher may already be in Tally. Check there before sending it again."
         if not known:
             frappe.db.rollback()
-            frappe.log_error(title=f"Tally Sync: {doc.doctype} {doc.name}"[:140], message=frappe.get_traceback())
+            frappe.log_error(title=f"SyncGenie: {doc.doctype} {doc.name}"[:140], message=frappe.get_traceback())
         if log:
             log.reload() if not known else None
             if message[:1000] != (log.message or ""):  # a retry with the same error is not news
@@ -434,7 +435,7 @@ def make_ready(needed, reader, mapping, company, target, chain):
                 continue
             missing.append(f"{LABEL.get(tally_type, tally_type)} '{name}'")
     if missing:
-        raise TallyError(f"Missing in Tally company '{target}': {', '.join(missing)}. Create it in Tally, or change the name in Tally Sync.")
+        raise TallyError(f"Missing in Tally company '{target}': {', '.join(missing)}. Create it in Tally, or change the name in SyncGenie.")
 
 
 def _create_missing(tally_type, name, reader, company, target, chain):
@@ -475,6 +476,7 @@ def _create_missing(tally_type, name, reader, company, target, chain):
 def retry_failed():
     """Every 10 minutes: send failed documents again, oldest first. Stops while Tally is not reachable."""
     s = settings.get()
+    tally._cache().hset(HEARTBEAT, "retry", str(now_datetime())[:19])  # shown on the System check page
     if not cint(s.enabled) or not s.tally_url:
         return
     frappe.flags.tally_retry = 1

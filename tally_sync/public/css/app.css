@@ -1,4 +1,4 @@
-/* Tally Sync. Colours and sizes are at the top; the setup screens are at the end. */
+/* SyncGenie. Colours and sizes are at the top; the setup screens are at the end. */
 /* Main colours and sizes: change them here */
 :root {
     color-scheme: light;
@@ -298,6 +298,20 @@ label.f { display: block; } label.f > span { display: block; font-size: 14px; fo
 .wizard .side, .wizard .menu, .wizard .alerts { display: none; } .wizard .layout { display: block; }
 .wiz { max-width: 720px; margin: 3vh auto; } .wiz h2 { font-size: 26px; letter-spacing: -.6px; } .wiz .card { margin-top: 18px; }
 .steps { display: flex; gap: 8px; margin: 0 0 26px; padding: 0; list-style: none; } .steps li { flex: 1; padding-top: 10px; border-top: 4px solid var(--line); color: var(--muted); font-size: 14px; font-weight: 600; } .steps .on { border-color: var(--accent); color: var(--text); }
+
+/* System check and setup guide */
+.sign { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; background: var(--plain-soft); color: var(--muted); }
+.sign svg { width: 18px; height: 18px; stroke-width: 2.4; }
+.sign.ok { background: var(--ok-soft); color: var(--ok); } .sign.bad { background: var(--problem-soft); color: var(--problem); } .sign.warn { background: var(--info-soft); color: var(--info); }
+.part { scroll-margin-top: calc(var(--top) + 14px); } .part summary { display: flex; align-items: center; gap: 14px; padding: 15px 18px; cursor: pointer; list-style: none; } .part summary::-webkit-details-marker { display: none; }
+.part summary .t { display: block; font-weight: 600; font-size: 17px; } .part summary .small { display: block; } .part[open] summary { border-bottom: 1px solid var(--line); }
+.num { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 10px; background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+.how { margin: 0; padding-left: 22px; max-width: 860px; } .how li { padding: 6px 0 6px 6px; } .how li::marker { font-weight: 600; color: var(--accent); }
+.cmd { display: flex; align-items: flex-start; gap: 10px; margin: 8px 0 4px; padding: 8px 8px 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); }
+.cmd code { flex: 1; min-width: 0; padding: 8px 0; font: 13.5px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.done { margin-top: 16px; font-weight: 600; width: max-content; cursor: pointer; } .done input { width: 18px; height: 18px; accent-color: var(--accent); }
+.part_title { margin: 26px 0 2px; font-size: 17px; } .part .note { margin-bottom: 0; }
+@media print { .top, .side, .title .row, .cmd .btn, .done, .shade, #toasts { display: none !important; } .layout { display: block; } body, main { background: #fff; padding: 0; } .part { break-inside: avoid; box-shadow: none; } }
 
 /* Mapper: drag a field onto a Tally field */
 .mapper { display: grid; grid-template-columns: minmax(270px, 350px) minmax(0, 1fr); gap: 18px; align-items: start; }

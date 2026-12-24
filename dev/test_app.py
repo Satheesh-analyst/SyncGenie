@@ -159,6 +159,45 @@ sim.COMPANIES["accounts@example.com"] = ["Testing Company"]; d = dashboard.get_d
 fails("other company refused", lambda: dashboard.get_data("reconcile", CO, "2026-12-22", "2026-12-22"), "no access"); sim.COMPANIES.clear()
 frappe.session.user = "clerk@example.com"; fails("others see nothing", api.start, "not permitted"); fails("nor the data", lambda: dashboard.get_data("companies"), "not permitted"); frappe.session.user = "Administrator"
 
+# --- items renamed in ERPNext
+def rename(old, new_name):
+    DB["Item"][new_name] = {**DB["Item"].pop(old), "name": new_name}; events.on_rename(frappe.get_doc("Item", new_name), "after_rename", old, new_name, False); sim.flush()
+def itm(n, **k): return new("Item", name=n, item_name=n, item_group="Sliding", stock_uom="Nos", is_stock_item=1, item_defaults=[{"company": CO}], **k).insert()
+itm("REN-A"); sim.flush(); rename("REN-A", "REN-B"); S_ = B["StockItem"]
+ok("renamed item: one stock item, new name", "ren-b" in S_ and "ren-a" not in S_ and history("REN-B")[-1]["action"] == "altered", history("REN-B"))
+TALLY.open.remove(T1); rename("REN-B", "REN-C"); ok("company closed: noted, nothing lost", "ren-b" in S_ and "used next" in history("REN-C")[-1]["message"], history("REN-C")[-1:]); TALLY.open.append(T1)
+r = push(invoice("SINV-REN", party="Kavi & Sons", lines=(("REN-C", 1, 100, "Nos"),)).name); ok("its next invoice renames it, no second item", r["ok"] and "ren-c" in S_ and "ren-b" not in S_, r)
+itm("REN-B"); sim.flush(); ok("a new item may take the old name", "ren-b" in S_ and "ren-c" in S_); live_sync.push_item("REN-C"); ok("and is left alone", "ren-b" in S_ and "ren-c" in S_)
+api.save_settings({"rename_items": 0}); rename("REN-B", "REN-D"); ok("rename switched off", "ren-b" in S_ and "ren-d" not in S_); api.save_settings({"rename_items": 1})
+
+# --- the number of a deleted invoice is used again
+invoice("SINV-AG", party="Kavi & Sons"); push("SINV-AG"); frappe.get_doc("Sales Invoice", "SINV-AG").cancel(); sim.flush(); live_sync.choose_tally_action("SINV-AG", "cancel"); sim.erase("Sales Invoice", "SINV-AG"); sim.flush()
+r = push(invoice("SINV-AG", party="Kavi & Sons").name); ok("told what to do", not r["ok"] and "still has a cancelled voucher" in r["error"] and "Allow sending again" in r["error"], r)
+fails("not before it is deleted in Tally", lambda: api.allow_resync("SINV-AG"), "still in Tally"); B["vouchers"].pop(next(k for k in B["vouchers"] if k.endswith("-SINV-AG"))); api.allow_resync("SINV-AG"); r = push("SINV-AG"); ok("then it goes", r["ok"] and not V("SINV-AG").get("cancelled"), r)
+
+# --- system check
+from tally_sync import check
+import socket
+def con(): return [(l["state"], l["guide"]) for l in check.connection()]
+def line_of(group, title): return next(l for l in getattr(check, group)() if l["title"] == title)
+home, real_ip, real_connect = api.settings.get().tally_url, check.tailscale_ip, socket.create_connection
+def at(u): d = frappe.get_doc("Tally Sync Settings"); d.tally_url = u; d.save()
+def net(e):
+    def f(*a, **k): raise e
+    socket.create_connection = f
+c = api.check_everything(); ok("all in order", all(l["state"] == "ok" for l in c["connection"]), c["connection"]); ok("app part", [l["state"] for l in c["app"]] == ["ok", "ok", "ok", "ok", "ok"], c["app"])
+at(""); ok("no address", con() == [("bad", "address"), ("skip", ""), ("skip", ""), ("skip", "")], con())
+at("http://10.0.0.5:abc"); ok("address not valid", con()[0] == ("bad", "address"), con())
+at("http://8.8.8.8:9000"); net(TimeoutError()); ok("public address: warned", con()[0] == ("warn", "choose") and con()[1] == ("bad", "pc"), con())
+at("http://100.90.1.2:9000"); check.tailscale_ip = lambda: ""; ok("server without Tailscale", con()[0] == ("bad", "server"), con())
+check.tailscale_ip = lambda: "100.90.1.1"; ok("computer off or firewall", con()[:2] == [("ok", ""), ("bad", "pc")], con()); net(ConnectionRefusedError()); ok("Tally closed", con()[1] == ("bad", "tally"), con()); net(socket.gaierror()); ok("unknown name", con()[1] == ("bad", "address"), con()); net(OSError(101, "Network is unreachable")); ok("no way there", con()[1] == ("bad", "server"), con())
+socket.create_connection, check.tailscale_ip = real_connect, real_ip; at(home); keep, TALLY.open[:] = list(TALLY.open), []; ok("no company open", con()[2] == ("bad", "tally"), con()); TALLY.open[:] = ["Other"]; ok("linked company closed", con()[3] == ("warn", "tally"), con()); TALLY.open[:] = keep
+post = live_sync.post; live_sync.post = lambda x: "<html><p>nginx</html>"; ok("another program on the port", con()[2] == ("bad", "tally") and "not TallyPrime" in check.connection()[2]["message"], check.connection()); live_sync.post = post
+sim.SERVER["workers"] = 0; ok("no workers", line_of("app", "Background jobs")["state"] == "bad"); sim.SERVER["workers"] = 2; sim.SERVER["scheduler_off"] = True; ok("scheduler off", "enable-scheduler" in line_of("app", "Automatic retry")["message"]); sim.SERVER["scheduler_off"] = False
+memory.STORE.hset(engine.HEARTBEAT, "retry", "2026-01-01 00:00:00"); ok("retry stopped", line_of("app", "Automatic retry")["state"] == "bad"); engine.retry_failed(); ok("retry runs", line_of("app", "Automatic retry")["message"] == "Ran just now", line_of("app", "Automatic retry"))
+DB["Client Script"]["old popup"]["enabled"] = 1; ok("old script still on", line_of("app", "Sync button")["state"] == "bad"); DB["Client Script"]["old popup"]["enabled"] = 0
+frappe.session.user = "accounts@example.com"; fails("accounts user: no system check", api.check_everything, "not permitted"); frappe.session.user = "Administrator"
+
 # --- every other voucher type
 for k in ("supplier", "purchase_invoice", "purchase_return", "receipt", "payment", "contra", "journal", "stock_entry", "delivery_note", "purchase_receipt", "sales_order", "purchase_order", "warehouse", "uom", "item_group", "cost_center"): on(k)
 api.save_settings(ledger_map={f"Cost of Goods Sold - {AB}": "Purchase Accounts"})

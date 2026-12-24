@@ -426,6 +426,10 @@ frappe.__dict__.update(utils=utils, _=lambda s: s, throw=throw, whitelist=whitel
     defaults=types.SimpleNamespace(get_user_default=lambda k, user=None: None, get_global_default=lambda k: "Nova Windows Private Limited"),
     enqueue=enqueue, publish_realtime=lambda *a, **k: POPUPS.append((a, k)), ValidationError=ValidationError, PermissionError=PermissionError_, Redirect=Redirect)
 sys.modules["frappe"], sys.modules["frappe.utils"] = frappe, utils
+utils.get_datetime = lambda v: v if isinstance(v, datetime.datetime) else datetime.datetime.fromisoformat(str(v))
+SERVER = {"workers": 2, "scheduler_off": False}  # for the System check
+sys.modules["frappe.utils.background_jobs"] = m = types.ModuleType("frappe.utils.background_jobs"); m.get_workers = lambda: [1] * SERVER["workers"]
+sys.modules["frappe.utils.scheduler"] = m = types.ModuleType("frappe.utils.scheduler"); m.is_scheduler_inactive = lambda verbose=True: SERVER["scheduler_off"]
 frappe.model = types.ModuleType("frappe.model"); sys.modules["frappe.model"] = frappe.model
 sys.modules["frappe.model.document"] = m = types.ModuleType("frappe.model.document"); m.Document = type("Document", (), {})
 LIVE = False
@@ -496,9 +500,9 @@ class Web(BaseHTTPRequestHandler):
         self.send_response(code); self.send_header("Content-Type", kind); self.send_header("Content-Length", str(len(data))); self.send_header("Cache-Control", "no-store"); self.end_headers(); self.wfile.write(data)
     def do_GET(self):
         path, _, query = self.path.partition("?")
-        if path == "/tally":  # /tally?as=accounts@example.com shows the page as that user
+        if path in ("/syncgenie", "/tally"):  # /tally?as=accounts@example.com shows the page as that user
             frappe.session.user = dict(urllib.parse.parse_qsl(query)).get("as", "Administrator")
-            page, manager = open(f"{ROOT}/tally_sync/www/tally.html", encoding="utf-8").read(), "System Manager" in frappe.get_roles()
+            page, manager = open(f"{ROOT}/tally_sync/www/syncgenie.html", encoding="utf-8").read(), "System Manager" in frappe.get_roles()
             page = re.sub(r"{% if manager %}(.*?){% endif %}", (lambda m: m.group(1)) if manager else "", page, flags=re.S)
             return self.send(200, page.replace("{{ version }}", "dev").replace("{{ csrf_token }}", "demo").replace("{{ site }}", "demo.localhost"), "text/html")
         if path == "/api/method/tally_sync.tally.dashboard.get_data":
@@ -564,5 +568,5 @@ if __name__ == "__main__":
     s = get_doc("Tally Sync Settings"); s.tally_url = "" if "--setup" in sys.argv else url; s.save()
     if "--setup" not in sys.argv: demo()
     port = int(os.environ.get("PORT", 8770))
-    print(f"http://127.0.0.1:{port}/tally", flush=True)
+    print(f"http://127.0.0.1:{port}/syncgenie", flush=True)
     ThreadingHTTPServer(("127.0.0.1", port), Web).serve_forever()

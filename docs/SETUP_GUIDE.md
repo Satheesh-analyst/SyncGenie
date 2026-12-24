@@ -1,0 +1,118 @@
+# Setup guide
+
+How to connect ERPNext to TallyPrime, from start to finish. Parts 2 to 5 are done once by the person who looks after your computers. Allow about 30 minutes.
+
+The app shows this guide too, under **Setup guide**, with this server's own values filled in.
+
+## 1. Choose how they connect
+
+*Read first*
+
+1. **ERPNext and Tally are in the same office network.** Use the normal network address of the Tally computer. Skip parts 2 and 3.
+2. **They are in different places, or ERPNext is on a cloud server.** Connect them with Tailscale, a private encrypted network. Do all parts.
+3. **ERPNext is on a hosting plan where you cannot install programs**, such as a shared cloud plan. Tailscale cannot be installed there. Ask your hosting company for a private network (VPN), or move ERPNext to your own server.
+
+> **Never open port 9000 to the internet**, for example with port forwarding on a router. Tally has no password on it, so anyone could read and change your books.
+
+> Tailscale's free plan is for non-commercial use. A business needs a paid plan: see [tailscale.com/pricing](https://tailscale.com/pricing).
+
+## 2. Tailscale on the ERPNext server
+
+*On the ERPNext server (Linux), with administrator rights*
+
+1. Install Tailscale:
+
+   ```
+   curl -fsSL https://tailscale.com/install.sh | sh
+   ```
+2. Connect it. The command shows a link: open it in a browser and sign in with your company's Tailscale account.
+
+   ```
+   sudo tailscale up
+   ```
+3. See this server's Tailscale address. It starts with 100.
+
+   ```
+   tailscale ip
+   ```
+
+## 3. Tailscale on the Tally computer
+
+*On the Windows computer where TallyPrime runs (Windows 10 or later)*
+
+1. Download Tailscale from [tailscale.com/download](https://tailscale.com/download) and install it.
+2. Find the Tailscale icon near the clock. It may be behind the small arrow. Select **Log in** and use **the same account** as on the server.
+3. Right-click the icon, then **Preferences > Run unattended**, and answer **Yes**. Without this, the connection ends when somebody signs out of Windows.
+4. Open [the Machines page](https://console.tailscale.com/admin/machines). Both computers must be listed. Note the address of the Tally computer: you need it in part 6.
+5. On the same page, open the menu at the end of each row and choose **Disable key expiry**, for both computers. Otherwise the connection stops after 180 days.
+6. In the Windows power settings, set sleep to **Never** when plugged in.
+
+## 4. TallyPrime
+
+*In TallyPrime on that computer*
+
+1. Press **F1 (Help) > Settings > Connectivity** and open the Client/Server configuration. Set **TallyPrime acts as** to **Both** and the port to **9000**. The words differ a little between releases.
+2. Close TallyPrime completely and open it again.
+3. Open this address in a browser on the same computer. It must say that TallyPrime Server is running.
+
+   ```
+   http://localhost:9000
+   ```
+4. Let your companies open by themselves: **F1 (Help) > Settings > Startup**, set **Load companies on startup** to **Yes** and choose the companies. Only open companies can receive documents.
+5. Set the numbering of the **Sales** and **Credit Note** voucher types to **Manual**, or **Automatic (Manual Override)**, so vouchers get the ERPNext number.
+
+> Is the port off again after Tally was closed? Tally could not save the setting. Close it, right-click its icon, choose **Run as administrator**, set it once more, then open Tally normally.
+
+## 5. Windows firewall
+
+*On the Tally computer*
+
+1. Open **PowerShell as administrator** and allow only the ERPNext server on this port:
+
+   ```
+   New-NetFirewallRule -DisplayName "Tally for ERPNext" -Direction Inbound -Protocol TCP -LocalPort 9000 -RemoteAddress <Tailscale address of the ERPNext server> -Action Allow
+   ```
+2. Did Windows ask earlier whether TallyPrime may use the network? That made a wider rule. Open **Windows Defender Firewall > Advanced settings > Inbound Rules** and switch off the rules named TallyPrime, so that only the new one counts.
+
+## 6. Enter the address
+
+*In SyncGenie*
+
+1. Type the address of the Tally computer. SyncGenie then checks every step on the way and tells you where it stops.
+
+## 7. Link companies and choose documents
+
+*In SyncGenie*
+
+1. Under **Link companies**, choose the Tally company for each ERPNext company. A company without a link sends nothing.
+2. Under **Documents**, switch on what goes to Tally.
+3. Under **Ledgers**, press **Check in Tally**. Create the ledgers that are missing in Tally, or type the name Tally uses.
+4. Send one small invoice to a test company first, and compare it in Tally.
+
+## 8. On the ERPNext server, if the System check asks for it
+
+*On the ERPNext server, in the bench folder. Replace `<site>` with the name of your site.*
+
+1. Complete the app on this site:
+
+   ```
+   bench --site <site> migrate
+   ```
+2. Switch on the 10-minute retry:
+
+   ```
+   bench --site <site> enable-scheduler
+   ```
+3. Restart the background workers:
+
+   ```
+   bench restart
+   ```
+
+## 9. Every day
+
+*For everyone*
+
+1. Keep the Tally computer on, with TallyPrime and your companies open.
+2. If Tally is closed, documents wait and are sent within 10 minutes of it being open again.
+3. Look at the bell and at **Reconciliation** once a day.
