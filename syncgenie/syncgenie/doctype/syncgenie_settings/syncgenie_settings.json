@@ -6,6 +6,7 @@
  "field_order": [
   "enabled",
   "tally_url",
+  "tally_place",
   "timeout",
   "auto_retry",
   "max_attempts",
@@ -43,6 +44,12 @@
    "fieldtype": "Data",
    "label": "Tally address",
    "description": "http://<Tally PC IP>:9000"
+  },
+  {
+   "fieldname": "tally_place",
+   "fieldtype": "Select",
+   "label": "Where TallyPrime runs",
+   "options": "\nSame network\nAnother place\nOwn cloud server\nHosted by a provider"
   },
   {
    "fieldname": "timeout",

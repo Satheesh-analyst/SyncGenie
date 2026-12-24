@@ -29,7 +29,7 @@
         Item: ["Items", "item", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>'],
     };
     const OTHER = '<path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5"/>';
-    const type_info = type => TYPES[type] || [type, type.toLowerCase().replace(/ /g, "-"), OTHER];
+    const type_info = type => TYPES[type] || [type.endsWith("y") ? type.slice(0, -1) + "ies" : type + "s", type.toLowerCase().replace(/ /g, "-"), OTHER];
     const address = (type, name) => `/app/${type_info(type)[1]}/${encodeURIComponent(name)}`;
     const link = (type, name) => `<a href="${address(type, name)}">${esc(name)}</a>`;
     const notice = html => `<div class="notice">${html}</div>`;
@@ -221,7 +221,7 @@
     let compared = null, compared_time = "";
     const LEVELS = [["problem", "Needs checking", "ERPNext and Tally do not agree"], ["info", "For your information", "No error, but good to know"], ["ok", "In order", "ERPNext and Tally agree"]];
     const SENT = { not_sent: "Not sent", unknown: "Sent, amount not known" };
-    const type_of = row => /credit/i.test(row.type) ? "Credit Note" : "Sales Invoice";
+    const type_of = row => row.mapped ? row.type : /credit/i.test(row.type) ? "Credit Note" : "Sales Invoice";
     const value = (amount, below, bad) => (amount == null ? "" : `<div class="amount${bad ? " bad" : ""}">${money(amount)}</div>`) + `<div class="small">${below}</div>`;
 
     const load_reconcile = () => load("reconcile", async () => {
@@ -234,7 +234,7 @@
         const state = chosen.reconcile, ready = compared?.ok, all = compared?.rows || [], rows = all.filter(row => type_of(row) === state.type);
         const found = group_by(rows, row => row.status);
         if (!found.has(state.key)) state.key = "";
-        draw_types("reconcile", ["Sales Invoice", "Credit Note"].map(type => {
+        draw_types("reconcile", [...new Set(["Sales Invoice", "Credit Note", ...(compared?.types || []), state.type])].map(type => {
             const mine = all.filter(row => type_of(row) === type), bad = mine.filter(row => row.level === "problem").length;
             return [type, !ready ? "" : bad ? `${bad} of ${mine.length} to check` : mine.length ? `${mine.length}, all fine` : "None", bad];
         }));
@@ -266,16 +266,18 @@
         $("#reconcile .list").innerHTML = LEVELS.map(([level, title, note]) => {
             const mine = rows.filter(row => row.level === level);
             return !mine.length ? "" : block("reconcile " + level, title, mine.length, level, note, table(
-                [["Invoice date", "nowrap"], ["Number"], ["Customer"], ["ERPNext has", "num"], ["Sent", "num"], ["Tally has", "num"], ["Result"]],
+                [["Date", "nowrap"], ["Number"], ["Party"], ["ERPNext has", "num"], ["Sent", "num"], ["Tally has", "num"], ["Result"]],
                 mine.map(row => [
-                    `${day(row.date)}<div class="small">${clock(row.time) || "No time in Tally"}</div>`,
+                    `${day(row.date)}<div class="small">${clock(row.time) || (row.mapped ? "" : "No time in Tally")}</div>`,
                     `<div class="name">${row.name ? link(state.type, row.name) : esc(row.tally_number || "No number")}</div>${row.name ? "" : '<div class="small">Tally voucher</div>'}`,
                     esc(row.party),
                     value(row.erp_amount, row.erp_state || "Not there"),
                     value(row.sent, row.sent_state === "sent" ? `<span class="nowrap">${when(row.sent_at)}</span><br>${esc(row.sent_by)}` : SENT[row.sent_state]),
                     value(row.tally_amount, (esc(row.tally_state) || "Not there") + (row.voucher_id ? `<br><span class="nowrap">Voucher ID ${esc(row.voucher_id)}</span>` : ""), row.status === "Amount differs"),
                     badge(row.level, row.status) + (row.note ? `<div class="small">${esc(row.note)}</div>` : "")
-                        + (row.status === "Missing in Tally" && about.may_resend ? `<button class="btn link" type="button" data-do="allow" data-name="${esc(row.name)}">Allow sending again</button>` : ""),
+                        + (row.status === "Missing in Tally" && !row.mapped && about.may_resend ? `<button class="btn link" type="button" data-do="allow" data-name="${esc(row.name)}">Allow sending again</button>` : "")
+                        + (row.mapped && row.log && about.manager && ["Missing in Tally", "Check in Tally"].includes(row.status) ? `<button class="btn link" type="button" data-do="force" data-name="${esc(row.name)}" data-log="${esc(row.log)}">Not in Tally: send again</button>` : "")
+                        + (row.mapped && row.status === "Failed" ? `<button class="btn link" type="button" data-do="send" data-type="${esc(row.type)}" data-name="${esc(row.name)}" data-log="${esc(row.log)}">Send again</button>` : ""),
                 ])));
         }).join("") || notice("Nothing matches your search.");
     }
@@ -464,7 +466,7 @@
         csv_history: () => save_csv(`Tally activity ${type_info(chosen.history.type)[0]}.csv`, ["Time", "Action", "Document type", "Document", "Party", "Company in Tally", "ERPNext company", "Amount sent", "Voucher ID", "Who", "How", "Message"],
             history_rows().map(row => [row.time, action_text(row), row.doctype, row.name, row.party, row.company, row.erp_company, row.amount, row.voucher_id, row.user, row.how, row.message])),
     };
-    const after_send = () => Promise.all([current === "history" && load_history(), current === "overview" ? load_overview() : check_failures()]);
+    const after_send = () => Promise.all([current === "history" && load_history(), current === "reconcile" && load_reconcile(), current === "overview" ? load_overview() : check_failures()]);
     document.addEventListener("click", async event => {
         const button = event.target.closest("[data-do]");
         if (!button || button.disabled) return;
@@ -585,7 +587,7 @@
         if (window.TallySetup && TallySetup.has(tab)) { open_tab(tab); return TallySetup.open(tab, wanted); }
         window.TallySetup?.leave();
         if (tab === "history" && wanted && wanted !== chosen.history.type) { choose_type("history", wanted); }
-        if (tab === "reconcile" && is_invoice(wanted) && wanted !== chosen.reconcile.type) { choose_type("reconcile", wanted); }
+        if (tab === "reconcile" && wanted && wanted !== chosen.reconcile.type) { choose_type("reconcile", wanted); }
         open_tab(DASHBOARD.includes(tab) ? tab : "overview");
     }
     function choose_type(tab, type) {

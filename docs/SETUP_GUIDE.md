@@ -1,24 +1,39 @@
 # Setup guide
 
-How to connect ERPNext to TallyPrime, from start to finish. Parts 2 to 5 are done once by the person who looks after your computers. Allow about 30 minutes.
-
-The app shows this guide too, under **Setup guide**, with this server's own values filled in.
-
-## 1. Choose how they connect
-
-*Read first*
-
-1. **ERPNext and Tally are in the same office network.** Use the normal network address of the Tally computer. Skip parts 2 and 3.
-2. **They are in different places, or ERPNext is on a cloud server.** Connect them with Tailscale, a private encrypted network. Do all parts.
-3. **ERPNext is on a hosting plan where you cannot install programs**, such as a shared cloud plan. Tailscale cannot be installed there. Ask your hosting company for a private network (VPN), or move ERPNext to your own server.
+How to connect ERPNext to TallyPrime, from start to finish. Most of it is done once, by the person who looks after your computers. Allow about 30 minutes.
 
 > **Never open port 9000 to the internet**, for example with port forwarding on a router. Tally has no password on it, so anyone could read and change your books.
 
 > Tailscale's free plan is for non-commercial use. A business needs a paid plan: see [tailscale.com/pricing](https://tailscale.com/pricing).
 
+The app shows this guide too, under **Setup guide**: only the parts you need, with this server's own values filled in.
+
+## Where does your Tally run?
+
+- **On a computer in our office, in the same network as ERPNext.** ERPNext runs on a server in the same office. They connect directly.
+- **On a computer in our office, and ERPNext is somewhere else.** For example, ERPNext is on a cloud server. The most common case. They connect with Tailscale, a private network.
+- **On our own cloud server (Windows).** You rent a Windows server, for example at AWS or Azure, and can install programs on it. They connect with Tailscale.
+- **At a Tally hosting company.** You open Tally through a remote desktop, and a company looks after the server. This works only if they help: ask them first.
+
+## 1. Ask your Tally hosting company
+
+*Send them these questions first*
+
+Needed only when Tally runs: at a Tally hosting company.
+
+1. Can TallyPrime run with its server switched on, on port 9000?
+2. Can a private network connect the Tally server with our ERPNext server? Tailscale on both, or a VPN.
+3. Does TallyPrime stay open, with our companies loaded, when nobody is signed in to the remote desktop?
+
+> If the answer to one of these is no, SyncGenie cannot reach that Tally. Then TallyPrime has to run on a computer or cloud server of your own.
+
+> If they agree, they do the next parts on their server. In this guide, their server is the Tally computer.
+
 ## 2. Tailscale on the ERPNext server
 
 *On the ERPNext server (Linux), with administrator rights*
+
+Needed only when Tally runs: on a computer in our office, and ERPNext is somewhere else; on our own cloud server (Windows); at a Tally hosting company.
 
 1. Install Tailscale:
 
@@ -41,12 +56,14 @@ The app shows this guide too, under **Setup guide**, with this server's own valu
 
 ## 3. Tailscale on the Tally computer
 
-*On the Windows computer where TallyPrime runs (Windows 10 or later)*
+*On the Windows computer or server where TallyPrime runs (Windows 10 or Windows Server 2016, or later)*
+
+Needed only when Tally runs: on a computer in our office, and ERPNext is somewhere else; on our own cloud server (Windows); at a Tally hosting company.
 
 1. Download Tailscale from [tailscale.com/download](https://tailscale.com/download) and install it.
 2. Find the Tailscale icon near the clock. It may be behind the small arrow. Select **Log in** and use **the same account** in which you created the key.
 3. Right-click the icon, then **Preferences > Run unattended**, and answer **Yes**. Without this, the connection ends when somebody signs out of Windows.
-4. Open [the Machines page](https://console.tailscale.com/admin/machines). Both computers must be listed. Note the address of the Tally computer: you need it in part 6.
+4. Open [the Machines page](https://console.tailscale.com/admin/machines). Both computers must be listed. Note the address of the Tally computer: you need it under **Enter the address**.
 5. On the same page, open the menu at the end of each row and choose **Disable key expiry**, for both computers. Otherwise the connection stops after 180 days.
 6. In the Windows power settings, set sleep to **Never** when plugged in.
 

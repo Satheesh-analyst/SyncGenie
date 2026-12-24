@@ -22,6 +22,8 @@ Tally is a trademark of Tally Solutions Pvt. Ltd. This app is not made or endors
 
 Purchases, payments, journals, stock, orders and your own DocTypes are **Beta**: tested against a simulated Tally only, and off until you switch them on. Try each on a sample company first.
 
+Once switched on, such a document goes to Tally when it is submitted. Its form also gets a **Sync** button with the status beside it, for documents submitted earlier or that failed, and it has its own box in Activity and Reconciliation. Purchases need **Suppliers** switched on too, and the expense and input tax ledgers must exist in Tally: see **Ledgers**.
+
 ## Install
 
 You need a bench with Frappe and ERPNext, and SSH access to the server.
@@ -42,7 +44,7 @@ Or from the archive:
 ```bash
 cd ~/frappe-bench
 mkdir -p apps/syncgenie
-tar -xzf ~/syncgenie-2.1.1.tar.gz -C apps/syncgenie --strip-components=1
+tar -xzf ~/syncgenie-2.2.0.tar.gz -C apps/syncgenie --strip-components=1
 ./env/bin/pip install -e apps/syncgenie
 grep -qx syncgenie sites/apps.txt || printf '\nsyncgenie\n' >> sites/apps.txt
 bench build --app syncgenie
@@ -60,7 +62,7 @@ bench restart
 ### 3. Set it up
 
 1. Open the site and click **SyncGenie** on the desk, or go to `/syncgenie`.
-2. The first setup asks for the Tally address, your companies and what to send. **How do I connect my Tally computer?** shows every step, also for Tailscale. The same text is in [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md).
+2. The first setup asks where your Tally runs (in the office, on your own cloud server, or at a hosting company), for its address, your companies and what to send. **Show me every step** shows how to connect for your case. The same text is in [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md).
 3. Open **System check**. It tests the app on this server and the way to Tally, and says what to do where something is wrong.
 
 ## Move from the earlier app `tally_sync`

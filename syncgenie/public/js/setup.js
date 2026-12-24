@@ -49,19 +49,32 @@
   function wizard() {
     const s = W.step, linked = D.companies.filter(c => c.tally_company);
     const bodies = {
-      1: () => `<p class="tagline">Real-Time Accounting. Zero Manual Effort.</p><h2>Connect to Tally</h2><p class="muted">Open TallyPrime with its server on, then enter the address of that computer.</p>
-        <div class="card pad"><label class="f"><span>Tally address</span><input type="text" id="w-url" value="${esc(D.settings.tally_url || "http://")}" placeholder="http://100.64.0.5:9000"><small>The address of the Tally computer and the port, usually 9000.</small></label></div>
+      1: () => `<p class="tagline">Real-Time Accounting. Zero Manual Effort.</p><h2>Where does your Tally run?</h2><p class="muted">The next steps depend on it. You can change it later in the setup guide.</p>
+        ${placeCards()}
+        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wPlace">Continue</button></div>`,
+      2: () => `<h2>Connect to Tally</h2><p class="muted">Open TallyPrime with its server on, then enter its address.</p>
+        <div class="card pad"><label class="f"><span>Tally address</span><input type="text" id="w-url" value="${esc(D.settings.tally_url || "http://")}" placeholder="${esc(place().hint)}"><small>${esc(place().address)}</small></label></div>
         ${W.error ? `<div class="note bad" style="margin:16px 0 0"><strong>${esc(W.error.title)}</strong><br>${esc(W.error.message)}<br><button class="btn link" type="button" data-act="helpPart" data-part="${W.error.guide}">Show me how to fix it</button></div>` : ""}
-        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wConnect">Connect</button><button class="btn" data-act="helpPart" data-part="choose">How do I connect my Tally computer?</button></div>`,
-      2: () => `<h2>Link your companies</h2><p class="muted">These are the companies of this ERPNext site. Choose the Tally company for each one. A company that is not linked sends nothing.</p>
+        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wConnect">Connect</button><button class="btn" data-act="wHelp">Show me every step</button><button class="btn" data-act="wBack">Back</button></div>`,
+      3: () => `<h2>Link your companies</h2><p class="muted">These are the companies of this ERPNext site. Choose the Tally company for each one. A company that is not linked sends nothing.</p>
         <div class="card" id="co_rows">${companyRows()}</div>
         <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wCompanies">Continue</button><button class="btn" data-act="wBack">Back</button></div>`,
-      3: () => `<h2>Choose what to send</h2><p class="muted">You can change this at any time, and add purchases, payments and more later.</p>
+      4: () => `<h2>Choose what to send</h2><p class="muted">You can change this at any time, and add purchases, payments and more later.</p>
         <div class="card">${builtIn()}</div>${linked.length > 1 ? `<div class="card pad">${customerRule()}</div>` : ""}
         <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wFinish">Start syncing</button><button class="btn" data-act="wBack">Back</button></div>` };
-    page("", `<div class="wiz"><ol class="steps">${["Connect", "Companies", "What to send"].map((t, n) => `<li class="${n < s ? "on" : ""}" ${n + 1 === s ? 'aria-current="step"' : ""}>${n + 1}. ${t}</li>`).join("")}</ol>${bodies[s]()}</div>`);
+    page("", `<div class="wiz"><ol class="steps">${["Your Tally", "Connect", "Companies", "What to send"].map((t, n) => `<li class="${n < s ? "on" : ""}" ${n + 1 === s ? 'aria-current="step"' : ""}>${n + 1}. ${t}</li>`).join("")}</ol>${bodies[s]()}</div>`);
     document.body.classList.add("wizard");
   }
+  const place = () => TallyGuide.places.find(p => p.key === D.settings.tally_place) || TallyGuide.places[1];
+  const placeCards = () => `<div class="places" role="radiogroup" aria-label="Where does your Tally run?">${TallyGuide.places.map(p => `<label class="place"><input type="radio" name="place" value="${esc(p.key)}" data-ch="place" ${D.settings.tally_place === p.key ? "checked" : ""}><span><strong>${esc(p.title)}</strong><span class="small">${esc(p.text)}</span></span></label>`).join("")}</div>`;
+  const myParts = () => TallyGuide.parts.filter(p => !p.only || p.only.includes(place().key));
+  change.place = async el => { D.settings.tally_place = el.value; if (!inWizard()) { await api("save_settings", { values: { tally_place: el.value } }); guide(); } };
+  act.wPlace = async () => {
+    if (!D.settings.tally_place) return toast("Choose where your Tally runs.", true);
+    await api("save_settings", { values: { tally_place: D.settings.tally_place } }); W.step = 2; wizard();
+  };
+  act.wHelp = () => window.Tally.panel("Connect your Tally", TallyGuide.warnings.slice(0, place().key === "Same network" ? 1 : 2).map(n => `<div class="note">${rich(n)}</div>`).join("")
+    + myParts().filter(x => ["provider", "server", "pc", "tally", "firewall"].includes(x.key)).map((x, n) => `<h3 class="part_title">${n + 1}. ${esc(x.title)}</h3><p class="muted">${esc(x.who)}</p>${partBody(x)}`).join(""));
   act.wBack = () => { W.step--; wizard(); };
   act.wConnect = async () => {
     const url = $("#w-url").value.trim();
@@ -69,12 +82,12 @@
     await api("save_settings", { values: { tally_url: url } });
     D.settings.tally_url = url;
     W.error = (await api("check_everything")).connection.find(l => l.state === "bad" && l.guide !== "companies");
-    if (!W.error) { if (await checkTally()) W.step = 2; else W.error = { title: "TallyPrime", message: T.message, guide: "tally" }; }
+    if (!W.error) { if (await checkTally()) W.step = 3; else W.error = { title: "TallyPrime", message: T.message, guide: "tally" }; }
     wizard();
   };
   act.wCompanies = async () => {
     if (!D.companies.some(c => c.enabled && c.tally_company.trim())) return toast("Link at least one company to go on.", true);
-    await saveCompanies(); W.step = 3; wizard();
+    await saveCompanies(); W.step = 4; wizard();
   };
   act.wFinish = async () => { await api("save_settings", { values: { ...pickSettings(), enabled: 1 } }); dirty = false; W = { step: 1 }; history.replaceState(null, "", "#overview"); await window.Tally.restart(); toast("SyncGenie is ready"); };
 
@@ -106,7 +119,16 @@
   change.toggle = async el => {
     try { D.mappings = await api("toggle_mapping", { name: el.dataset.name, enabled: el.checked ? 1 : 0 }); toast(el.checked ? "Switched on" : "Switched off"); }
     catch (e) { el.checked = !el.checked; throw e; }
+    if (el.checked && await alsoSuppliers(D.mappings.find(m => m.name === el.dataset.name)?.document_type)) await documents();
   };
+  // Purchases need their supplier in Tally
+  async function alsoSuppliers(doctype) {
+    const m = D.mappings.find(x => x.template === "supplier" && !x.enabled);
+    if (!m || !["Purchase Invoice", "Purchase Order", "Purchase Receipt"].includes(doctype)) return false;
+    if (!await ask("Switch on Suppliers too?", `A ${doctype.toLowerCase()} can go to Tally only when its supplier is there. With Suppliers on, SyncGenie creates it.`, "Switch on")) return false;
+    D.mappings = await api("toggle_mapping", { name: m.name, enabled: 1 });
+    return true;
+  }
 
   /* ---------------------------------------------------------------- document types */
   async function documents() {
@@ -332,6 +354,7 @@
     dirty = false; toast("Saved"); await reload();
     if (isNew) return location.hash = `#documents/${encodeURIComponent(r.name)}`;
     M.enabled = r.enabled; drawState();
+    if (r.enabled) await alsoSuppliers(r.document_type);
   };
   act.del = async () => { if (!await ask("Delete this mapping?", `"${M.title}" will be removed. Nothing changes in Tally.`, "Delete", true)) return; await api("delete_mapping", { name: M.name }); dirty = false; toast("Deleted"); location.hash = "#documents"; };
 
@@ -460,12 +483,13 @@
   const DONE = "syncgenie_guide_done";
   const doneParts = () => { try { return JSON.parse(localStorage.getItem(DONE)) || []; } catch (e) { return []; } };
   const rich = t => esc(t).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/\[(.+?)\]\((https:[^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  const command = c => { const ip = D?.server_ip, text = c.replace("{server_ip}", ip || "SERVER_ADDRESS"); return `<div class="cmd"><code>${esc(text)}</code><button class="btn" type="button" data-act="copy">Copy</button></div>${c.includes("{server_ip}") && !ip ? '<div class="small">Replace SERVER_ADDRESS with the address of the ERPNext server from part 2.</div>' : ""}`; };
+  const command = c => { const ip = place().key === "Same network" ? "" : D?.server_ip, text = c.replace("{server_ip}", ip || "SERVER_ADDRESS"); return `<div class="cmd"><code>${esc(text)}</code><button class="btn" type="button" data-act="copy">Copy</button></div>${c.includes("{server_ip}") && !ip ? '<div class="small">Replace SERVER_ADDRESS with the address of the ERPNext server.</div>' : ""}`; };
   const partBody = p => `<ol class="how">${p.steps.map(s => `<li>${rich(s.text)}${s.cmd ? command(s.cmd) : ""}</li>`).join("")}</ol>${p.key === "server" && D?.server_ip ? `<div class="note ok">This server is connected to Tailscale. Its address is ${esc(D.server_ip)}.</div>` : ""}
       ${p.form ? `<div class="row"><input type="text" class="grow" id="g-url" value="${esc(D?.settings.tally_url || "http://")}" aria-label="Tally address"><button class="btn pri" type="button" data-act="guideCheck">Save and check</button></div>` : ""}${(p.notes || []).map(n => `<div class="note" style="margin:12px 0 0">${rich(n)}</div>`).join("")}`;
   function guide(open) {
-    const done = doneParts(), parts = TallyGuide.parts;
-    page("guide", head("Setup guide", TallyGuide.intro, '<button class="btn" data-act="printGuide">Print or save as PDF</button>') + parts.map((p, n) =>
+    const done = doneParts(), parts = myParts();
+    page("guide", head("Setup guide", TallyGuide.intro, '<button class="btn" data-act="printGuide">Print or save as PDF</button>')
+      + `<section class="card" style="margin-bottom:16px"><header><h2>Where does your Tally run?</h2></header><div class="pad">${placeCards()}${TallyGuide.warnings.slice(0, place().key === "Same network" ? 1 : 2).map(n => `<div class="note" style="margin:12px 0 0">${rich(n)}</div>`).join("")}</div></section>` + parts.map((p, n) =>
       `<details class="card part" id="part-${p.key}" ${open ? (open === p.key ? "open" : "") : n === parts.findIndex(x => !done.includes(x.key)) ? "open" : ""}><summary><span class="part_no">${n + 1}</span><span class="grow"><span class="t">${esc(p.title)}</span><span class="small">${esc(p.who)}</span></span></summary>
         <div class="pad">${partBody(p)}<label class="row done"><input type="checkbox" data-ch="partDone" data-key="${p.key}" ${done.includes(p.key) ? "checked" : ""}> Done</label></div></details>`).join(""));
     if (open) $(`#part-${CSS.escape(open)}`)?.scrollIntoView({ block: "start" });
@@ -480,10 +504,10 @@
   act.guideCheck = async () => { await api("save_settings", { values: { tally_url: $("#g-url").value.trim() } }); location.hash = "check"; };
   // During the first setup the guide opens beside it; later it is a page
   act.helpPart = el => {
+    if (el.dataset.part === "choose") { if (inWizard()) return act.wHelp(); location.hash = "guide"; return; }
     const p = TallyGuide.parts.find(x => x.key === el.dataset.part);
     if (!inWizard()) { location.hash = "guide/" + p.key; return; }
-    if (p.key !== "choose") return window.Tally.panel(p.title, `<p class="muted">${esc(p.who)}</p>${partBody({ ...p, form: false })}`);
-    window.Tally.panel("Connect your Tally computer", TallyGuide.parts.filter(x => ["choose", "server", "pc", "tally", "firewall"].includes(x.key)).map((x, n) => `<h3 class="part_title">${n + 1}. ${esc(x.title)}</h3><p class="muted">${esc(x.who)}</p>${partBody(x)}`).join(""));
+    window.Tally.panel(p.title, `<p class="muted">${esc(p.who)}</p>${partBody({ ...p, form: false })}`);
   };
 
   /* ---------------------------------------------------------------- events */

@@ -15,7 +15,7 @@ class SyncGenieMapping(Document):
         if self.target not in TARGETS:
             frappe.throw(_("Unknown Tally record: {0}").format(self.target))
         if self.document_type in CORE:
-            frappe.throw(_("{0} is built in and needs no mapping. Switch it on or off under Documents in Tally Sync.").format(self.document_type))
+            frappe.throw(_("{0} is built in and needs no mapping. Switch it on or off under Documents in SyncGenie.").format(self.document_type))
         meta, voucher = frappe.get_meta(self.document_type), TARGETS[self.target]["kind"] == "voucher"
         if meta.istable or meta.issingle:
             frappe.throw(_("{0} cannot be sent on its own.").format(self.document_type))

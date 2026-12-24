@@ -20,6 +20,7 @@ dt("SyncGenie Ledger Map", [f("account", "Link", "ERPNext Account", options="Acc
     f("tally_ledger", "Data", "Tally Ledger", reqd=1, in_list_view=1)], istable=1)
 dt("SyncGenie Settings", [
     f("enabled", "Check", "Live sync", default="1"), f("tally_url", "Data", "Tally address", description="http://<Tally PC IP>:9000"),
+    f("tally_place", "Select", "Where TallyPrime runs", options="\nSame network\nAnother place\nOwn cloud server\nHosted by a provider"),
     f("timeout", "Int", "Wait for Tally (seconds)", default="30"), f("auto_retry", "Check", "Retry automatically", default="1"),
     f("max_attempts", "Int", "Stop retrying after", default="50"), f("keep_logs_days", "Int", "Keep request details (days)", default="90"),
     f("notify_user", "Check", "Tell the person who saved it", default="1"),

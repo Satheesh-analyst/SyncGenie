@@ -12,10 +12,11 @@ import xml.etree.ElementTree as ET
 import frappe
 from frappe.utils import cint, flt, getdate
 
-from syncgenie import settings
+from syncgenie import engine, settings
 from syncgenie.activity import DOCTYPE as ACTIVITY
 from syncgenie.events import PAUSED
 from syncgenie.tally import live_sync
+from syncgenie.targets import TARGETS
 
 PAGE_ROLES = ("System Manager", "SyncGenie Manager", "Accounts Manager", "Accounts User")
 HISTORY_LIMIT = 1000
@@ -240,6 +241,7 @@ def _page_reconcile(company, from_date, to_date):
             else:
                 add("problem", "Missing in Tally", "It was sent, but its voucher is not there now.", **base)
 
+    mapped = _mapped_rows(company, start, end, everything)
     left = [v for v in everything if v["type"].casefold() in types and id(v) not in used]
     names = {n for v in left for n in (v["number"], v["reference"] if v["type"].casefold() != credit_type else "",
                                        v["remote_id"][len(site):] if v["remote_id"].startswith(site) else "") if n}
@@ -268,12 +270,75 @@ def _page_reconcile(company, from_date, to_date):
             add("info", "Only in Tally", "No Sales Invoice with this number: entered in Tally by hand?", v=v, memory=memory)
 
     order = {"problem": 0, "info": 1, "ok": 2}
+    rows += mapped["rows"]
     rows.sort(key=lambda r: r["date"], reverse=True)
     rows.sort(key=lambda r: order[r["level"]])
     people = _full_names(r["sent_by"] for r in rows)
     for r in rows:
         r["sent_by"] = people.get(r["sent_by"], r["sent_by"])
-    return {"ok": True, "tally_company": tally_company, "rows": rows}
+    return {"ok": True, "tally_company": tally_company, "rows": rows, "types": mapped["types"]}
+
+
+def _mapped_rows(company, start, end, everything):
+    """The same comparison for the documents that go to Tally through a mapping: purchase invoices, payments and so on.
+    Vouchers that only Tally has are not listed here: these types are often entered there by hand."""
+    rows, types = [], []
+    for doctype, mappings in engine.active_mappings().items():
+        meta = frappe.get_meta(doctype)
+        vouchers = [m for m in mappings if TARGETS[m["target"]]["kind"] == "voucher"]
+        if not vouchers or not meta.is_submittable or not meta.has_field("company") or not frappe.has_permission(doctype, "read"):
+            continue
+        types.append(doctype)
+        full = [frappe.get_cached_doc("SyncGenie Mapping", m["name"]) for m in vouchers]
+        date = next((r.source for r in full[0].fields_map if r.target_field == "main.date" and meta.has_field(r.source or "")), None)
+        if not date:
+            continue
+        have = [f for f in ("supplier_name", "customer_name", "party_name", "supplier", "customer", "party", "base_rounded_total", "base_grand_total", "base_paid_amount", "total_debit") if meta.has_field(f)]
+        docs = frappe.get_list(doctype, filters={"company": company, "docstatus": ["in", [1, 2]], date: ["between", [str(start), str(end)]]}, fields=["name", "docstatus", date, *have], limit_page_length=0)
+        logs, names = {}, [d.name for d in docs]
+        for i in range(0, len(names), 200):
+            for l in frappe.get_all("SyncGenie Log", filters={"reference_doctype": doctype, "reference_name": ["in", names[i:i + 200]], "company": company}, limit_page_length=0,
+                                    fields=["name", "reference_name", "mapping", "status", "message", "voucher_id", "last_attempt", "owner"]):
+                logs[l.reference_name] = l
+        for d in docs:
+            log = logs.get(d.name)
+            mapping = next((m for m in full if (m.name == log.mapping if log else engine.matches(m, frappe.get_doc(doctype, d.name)))), None)
+            if not mapping:
+                continue  # its conditions leave this document out
+            vtype = TARGETS[mapping.target]["vtype"].casefold()
+            same_type = [v for v in everything if v["type"].casefold() == vtype]
+            voucher = next((v for v in same_type if v["number"].casefold() == d.name.casefold() and not v["cancelled"]), None) \
+                or next((v for v in same_type if log and log.voucher_id and v["id"] == str(log.voucher_id)), None) \
+                or next((v for v in same_type if v["number"].casefold() == d.name.casefold()), None)
+            amount = next((abs(flt(d.get(f), 2)) for f in ("base_rounded_total", "base_paid_amount", "total_debit") if flt(d.get(f))), None)
+            if amount is None and flt(d.get("base_grand_total")):
+                amount = float(int(abs(flt(d.base_grand_total)) + 0.5))  # it is sent as a full rupee
+            sent, note = bool(log and log.status in ("Success", "Cancelled")), ""
+            if d.docstatus == 2:
+                if voucher and not voucher["cancelled"]:
+                    level, status, note = "problem", "Still active in Tally", "Cancelled in ERPNext only."
+                elif voucher or sent:
+                    level, status = "ok", "Cancelled in both" if voucher else "Cancelled, not in Tally"
+                else:
+                    continue
+            elif voucher and voucher["cancelled"]:
+                level, status, note = "problem", "Cancelled only in Tally", "Still submitted in ERPNext."
+            elif voucher:
+                differs = amount is not None and voucher["amount"] is not None and abs(voucher["amount"] - amount) >= 0.005
+                level, status = ("problem", "Amount differs") if differs else ("ok", "Match")
+                note = f"Tally has {_more_or_less(voucher['amount'] - amount)} than ERPNext." if differs else ""
+            elif sent:
+                level, status, note = "problem", "Missing in Tally", "It was sent, but its voucher is not there now."
+            elif log:
+                level, status, note = "problem", "Check in Tally" if log.status in ("Check Tally", "Sending") else "Failed", (log.message or "")[:300]
+            else:
+                level, status, note = "info", "Not synced", "Open it and press Sync."
+            rows.append({"level": level, "status": status, "note": note, "name": d.name, "type": doctype, "mapped": 1, "date": str(d.get(date)), "time": "",
+                         "party": next((d.get(f) for f in have[:6] if d.get(f)), "") or "", "erp_state": "Cancelled" if d.docstatus == 2 else "Submitted", "erp_amount": amount,
+                         "sent": amount if sent else None, "sent_at": str(log.last_attempt or "")[:19] if sent else "", "sent_by": log.owner if sent else "", "sent_state": "sent" if sent else "not_sent",
+                         "tally_state": ("Cancelled" if voucher["cancelled"] else "Active") if voucher else "", "tally_amount": voucher["amount"] if voucher and not voucher["cancelled"] else None,
+                         "tally_number": voucher["number"] if voucher else "", "voucher_id": voucher["id"] if voucher else "", "log": log.name if log else ""})
+    return {"rows": rows, "types": types}
 
 
 def _more_or_less(difference):
@@ -307,7 +372,7 @@ def _page_history(from_date, to_date, show="", search="", document_type=""):
     if mine is not None:
         light = [r for r in light if r.company in mine or r.user == frappe.session.user]
     credit = {r.document for r in light if r.document_type == "Credit Note"}
-    counts, types, seen, wanted = {}, {t: {"documents": 0, "failed": 0} for t in CORE_TYPES}, {}, []
+    counts, types, seen, wanted = {}, {t: {"documents": 0, "failed": 0} for t in (*CORE_TYPES, *engine.active_mappings())}, {}, []
     for r in light:
         if r.document_type == "Sales Invoice" and r.document in credit:
             r.document_type = "Credit Note"

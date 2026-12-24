@@ -559,6 +559,9 @@ def demo():
     frappe.session.user = "Administrator"
     new("Site Expense", name="EXP-0001", company=CO, expense_date=today, site_name="Avinashi Road", remarks="Labour", lines=[dict(account=f"Bank Charges - {AB}", debit=700), dict(account=f"Cash - {AB}", credit=700)]).insert().submit()
     m = get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == "supplier")); m.enabled = 1; m.save(); get_doc("Supplier", "Glass House").save(); flush()
+    for t in ("purchase_invoice",): m = get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == t)); m.enabled = 1; m.save()
+    new("Item", name="DOOR-01", item_name="Sample Door", item_group="Sliding", stock_uom="Nos", is_stock_item=1).store()
+    for n, q in (("PINV-26-00004", 3), ("PINV-26-00005", 1)): invoice(n, dt="Purchase Invoice", party="Glass House", lines=(("DOOR-01", q, 122, "Nos"),)); DB["Purchase Invoice"][n].update(posting_date=today, supplier_name="Glass House"); n == "PINV-26-00004" and flush(); QUEUE.clear()
     LIVE = True
 
 

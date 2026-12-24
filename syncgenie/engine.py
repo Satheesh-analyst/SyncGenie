@@ -219,6 +219,7 @@ def matches(mapping, doc):
         elif op in (">", "<"):
             ok = flt(have) > flt(want) if op == ">" else flt(have) < flt(want)
         else:
+            have = 0 if have is None and str(want) == "0" else have  # an empty tick box
             same = flt(have) == flt(want) if isinstance(have, (int, float)) else str(have or "").strip().lower() == str(want or "").strip().lower()
             ok = same == (op == "=")
         if not ok:
@@ -435,7 +436,11 @@ def make_ready(needed, reader, mapping, company, target, chain):
                 continue
             missing.append(f"{LABEL.get(tally_type, tally_type)} '{name}'")
     if missing:
-        raise TallyError(f"Missing in Tally company '{target}': {', '.join(missing)}. Create it in Tally, or change the name in SyncGenie.")
+        todo = "Create it in Tally, or change the name in SyncGenie."
+        suppliers = [str(n) for n in needed.get("Ledger", ()) if n and reader.links.get(str(n).lower(), ("",))[0] == "Supplier" and f"ledger '{n}'" in missing]
+        if suppliers:
+            todo = f"Supplier '{suppliers[0]}' is not in Tally: switch on Suppliers under Documents in SyncGenie, or create this ledger in Tally."
+        raise TallyError(f"Missing in Tally company '{target}': {', '.join(missing)}. {todo}")
 
 
 def _create_missing(tally_type, name, reader, company, target, chain):
@@ -443,7 +448,7 @@ def _create_missing(tally_type, name, reader, company, target, chain):
     if (tally_type, doctype) in (("Ledger", "Customer"), ("StockItem", "Item")):  # built in: the same record as on save
         linked_doc = frappe.get_doc(doctype, docname)
         if doctype == "Item":
-            tally.upsert_item(linked_doc, target, alter_existing=False)
+            tally.create_item(linked_doc, target)
         elif docname.lower() not in tally.fetch_names("Ledger", target):
             tally.upsert_customer_ledger(linked_doc, target)
         return docname.lower() == name.lower()

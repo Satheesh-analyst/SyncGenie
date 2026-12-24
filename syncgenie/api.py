@@ -19,7 +19,7 @@ DASHBOARD_ROLES = dashboard.PAGE_ROLES
 LAYOUT = ("Section Break", "Column Break", "Tab Break", "HTML", "Button", "Heading", "Fold", "Image", "Password", "Signature", "Geolocation", "Table", "Table MultiSelect")
 HIDDEN_MODULES = ("Core", "Custom", "Desk", "Email", "Automation", "Printing", "Website", "Workflow", "Integrations", "Social", "SyncGenie")
 SETTING_FIELDS = ("enabled", "tally_url", "timeout", "auto_retry", "max_attempts", "keep_logs_days", "notify_user", "round_off_ledger", "discount_ledger", "godown", "ledger_format",
-                  "customer_group", "sales_voucher_type", "credit_note_voucher_type", "keep_history_days", "sync_customers", "sync_items", "sync_invoices", "customer_companies", "rename_items")
+                  "customer_group", "sales_voucher_type", "credit_note_voucher_type", "keep_history_days", "sync_customers", "sync_items", "sync_invoices", "customer_companies", "rename_items", "tally_place")
 
 
 def has_app_permission():
@@ -466,9 +466,31 @@ def retry(name, force=0):
     return engine.sync(frappe.get_doc("SyncGenie Mapping", d.mapping), frappe.get_doc(d.reference_doctype, d.reference_name), d.company, force=cint(force))
 
 
+@frappe.whitelist()
+def form_documents():
+    """DocTypes whose forms get a Sync button from a mapping. Asked by the forms, so a mapping works without reloading the desk."""
+    return list(engine.active_mappings())
+
+
+@frappe.whitelist()
+def document_state(doctype, name):
+    """The text beside that button. applies = a mapping that is switched on wants this document."""
+    doc = frappe.get_doc(doctype, name)
+    doc.check_permission("read")
+    mine = [m["name"] for m in engine.active_mappings().get(doctype, []) if engine.matches(frappe.get_cached_doc("SyncGenie Mapping", m["name"]), doc)]
+    logs = frappe.get_all("SyncGenie Log", filters={"reference_doctype": doctype, "reference_name": name, "mapping": ["in", mine]},
+                          fields=["status", "message", "tally_company", "voucher_id", "can_retry"], limit_page_length=0) if mine else []
+    first = lambda *states: next((l for l in logs if l.status in states), None)
+    bad, busy, done = first("Failed", "Check Tally"), first("Queued", "Sending"), first("Success", "Cancelled")
+    log = bad or busy or done or {}
+    return {"applies": bool(mine), "state": "failed" if bad else "sending" if busy else {"Success": "synced", "Cancelled": "cancelled"}[done.status] if done else "",
+            "message": log.get("message") or "", "company": log.get("tally_company") or "", "voucher_id": log.get("voucher_id") or "",
+            "again": bool(bad and cint(bad.can_retry) and cint(settings.get().auto_retry))}
+
+
 @frappe.whitelist(methods=["POST"])
 def send(doctype, name):
-    """The "Send to Tally" button on a form: anyone who may submit (or save) the document may use it."""
+    """The "Sync" button on the form of a mapped document: anyone who may submit (or save) the document may use it."""
     doc = frappe.get_doc(doctype, name)
     doc.check_permission("submit" if frappe.get_meta(doctype).is_submittable else "write")
     if not cint(settings.get().enabled):

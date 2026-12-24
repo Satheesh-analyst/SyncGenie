@@ -304,6 +304,9 @@ label.f { display: block; } label.f > span { display: block; font-size: 14px; fo
 .top .site + .alerts { margin-left: 14px; }
 .tagline { margin: 0 0 22px; color: var(--accent); font-weight: 600; }
 
+.places { display: grid; gap: 10px; } .wiz .places { margin-top: 18px; } .place { display: flex; align-items: flex-start; gap: 14px; padding: 15px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); cursor: pointer; transition: border-color var(--ease), background var(--ease); }
+.place:hover { border-color: #c9a6fb; } .place:has(:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.place input { flex: none; width: 18px; height: 18px; margin: 3px 0 0; accent-color: var(--accent); } .place strong, .place .small { display: block; }
 .co { flex: 1 1 260px; min-width: 0; } .sw:disabled { opacity: .5; cursor: default; }
 
 /* System check and setup guide */

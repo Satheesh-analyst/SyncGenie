@@ -239,6 +239,25 @@ new("Stock Entry", name="STE-1", company=CO, posting_date="2026-12-22", items=[d
 new("Warehouse", name=f"Yard - {AB}", company=CO, warehouse_name="Yard").insert(); sim.flush(); ok("warehouse to godown", "yard" in B["Godown"], last(f"Yard - {AB}"))
 on("journal", cancel_in_tally=1); frappe.get_doc("Journal Entry", "JV-1").cancel(); sim.flush(); ok("cancel follows", last("JV-1")["status"] == "Cancelled", last("JV-1"))
 
+# --- purchase invoices as a user meets them: supplier and item new to Tally, then status, Activity and Reconciliation
+def state(n, dt="Purchase Invoice"): return api.document_state(dt, n)
+def rec_row(n): r = dashboard.get_data("reconcile", CO, "2026-12-22", "2026-12-22"); return next((x for x in r["rows"] if x["name"] == n), {}), r["types"]
+def buy(n, **k): invoice(n, dt="Purchase Invoice", party="Glass Depot", lines=(("DOOR-01", 1, 122, "Nos"),), **k)
+for k_ in ("supplier", "purchase_invoice"): frappe.get_doc("SyncGenie Mapping", MAP[k_]).update({"enabled": 0}).save()
+new("Supplier", name="Glass Depot", supplier_name="Glass Depot").insert(); new("Item", name="DOOR-01", item_name="Teak", item_group="Sliding", stock_uom="Nos", is_stock_item=1).store()
+buy("BUY-0"); sim.flush(); ok("mapping off: no button", not state("BUY-0")["applies"])
+m = api.get_mapping(MAP["purchase_invoice"]); m["enabled"] = 1; api.save_mapping(json.dumps(m)); ok("saved in the editor: on at once", "Purchase Invoice" in api.form_documents())
+ok("submitted before: button, no status", state("BUY-0")["applies"] and state("BUY-0")["state"] == "", state("BUY-0")); ok("and listed as not synced", rec_row("BUY-0")[0].get("status") == "Not synced" and "Purchase Invoice" in rec_row("BUY-0")[1], rec_row("BUY-0"))
+ok("its box is in Activity", "Purchase Invoice" in dashboard.get_data("history", from_date="2026-12-22", to_date="2026-12-22")["types"])
+r = api.send("Purchase Invoice", "BUY-0"); ok("supplier missing: says what to do", r[0]["status"] == "Failed" and "switch on Suppliers" in r[0]["message"], r); ok("status with the reason", state("BUY-0")["state"] == "failed" and state("BUY-0")["again"] and "Suppliers" in state("BUY-0")["message"], state("BUY-0")); ok("failed in Reconciliation", rec_row("BUY-0")[0]["status"] == "Failed", rec_row("BUY-0")[0])
+api.toggle_mapping(MAP["supplier"], 1); r = api.send("Purchase Invoice", "BUY-0"); ok("new supplier and new item are created, then the voucher", r[0]["status"] == "Success" and "glass depot" in B["Ledger"] and "door-01" in B["StockItem"], r)
+ok("synced, with voucher ID", state("BUY-0")["state"] == "synced" and state("BUY-0")["voucher_id"], state("BUY-0")); x = rec_row("BUY-0")[0]; ok("match", x["status"] == "Match" and x["erp_amount"] == x["tally_amount"] == x["sent"] == 144, x)
+buy("BUY-1"); sim.flush(); ok("submit sends by itself", state("BUY-1")["state"] == "synced"); key = next(k_ for k_ in B["vouchers"] if k_.endswith("-BUY-1")); keep = B["vouchers"].pop(key); ok("deleted in Tally: missing", rec_row("BUY-1")[0]["status"] == "Missing in Tally", rec_row("BUY-1")[0])
+B["vouchers"][key] = keep; keep["el"].find("LEDGERENTRIES.LIST/AMOUNT").text = "150.00"; ok("changed in Tally: differs", rec_row("BUY-1")[0]["status"] == "Amount differs", rec_row("BUY-1")[0])
+frappe.get_doc("Purchase Invoice", "BUY-1").cancel(); sim.flush(); ok("cancelled in ERPNext only", rec_row("BUY-1")[0]["status"] == "Still active in Tally", rec_row("BUY-1")[0])
+buy("BUY-R", sign=-1, return_against="BUY-0"); sim.flush(); ok("a return goes to its own mapping only", all(l["mapping"] != MAP["purchase_invoice"] for l in DB["SyncGenie Log"].values() if l["reference_name"] == "BUY-R"))
+frappe.session.user = "nobody@example.com"; fails("no permission, no status", lambda: state("BUY-0"), "not permitted"); frappe.session.user = "Administrator"
+
 # --- a DocType the user made
 ok("custom doctype listed, core ones not", any(x["name"] == "Site Expense" for x in api.doctypes()) and not any(x["name"] in ("DocType", "Error Log", "SyncGenie Mapping") for x in api.doctypes()))
 g = api.doctype_fields("Site Expense"); paths = [f["path"] for x in g for f in x["fields"]]
