@@ -97,7 +97,7 @@ Not supported: foreign currency invoices, batches and serial numbers, and change
 
 ## If something is not in Tally
 
-1. Open **Overview**. Failed and waiting documents are listed with the reason and a button.
+1. Press the **bell** at the top right for the failed ones, or open **Overview**. Failed and waiting documents are listed with the reason and a button.
 2. "Missing in Tally" under Reconciliation means the voucher was deleted in Tally. Choose **Allow sending again**, then press Sync on the invoice.
 3. "Check in Tally" means the reply was lost. Press **Look in Tally**.
 

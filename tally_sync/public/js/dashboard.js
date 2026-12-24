@@ -113,11 +113,23 @@
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
 
+    // The highlight slides from the chosen button to the next one. change() makes the choice.
+    function glide(chosen_one, change) {
+        const from = $(chosen_one)?.getBoundingClientRect();
+        change();
+        const button = $(chosen_one), to = button?.getBoundingClientRect();
+        if (!from?.width || !to?.width || from.x === to.x && from.y === to.y) return;
+        button.animate([{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)`, width: from.width + "px", height: from.height + "px" }, { transform: "none", width: to.width + "px", height: to.height + "px" }],
+            { duration: 420, easing: "cubic-bezier(.3, .9, .3, 1)", pseudoElement: "::before" });
+    }
+    let turn = ""; // the side the next content comes from: right, left or none
+
     // Puts new content in a page with a short fade
     function put(tab, html) {
         const box = $(`#${tab} .result`);
         box.classList.remove("busy");
-        box.innerHTML = `<div class="show">${html}</div>`;
+        box.innerHTML = `<div class="show ${turn}">${html}</div>`;
+        turn = "";
     }
     const failed = error => notice(`<span class="text_problem">${esc(error.message)}</span>` + (error.login ? ` <a href="/login?redirect-to=${encodeURIComponent(location.pathname)}">Sign in</a>` : ""));
     const bones = `<div class="notice" role="status" aria-label="Loading">${'<div class="bone"></div>'.repeat(6)}</div>`;
@@ -153,11 +165,22 @@
         if (old != null) $$("[data-key]", box).find(button => button.dataset.key === old)?.focus();
     }
     // The document types on top: [type, count text, is it a problem]
-    const draw_types = (tab, types) => draw($(`#${tab} .types`), types.map(([type, text, bad]) => `<button class="type" type="button" data-key="${type}" aria-pressed="${type === chosen[tab].type}">
-        <span class="icon"><svg viewBox="0 0 24 24">${type_info(type)[2]}</svg></span><span><strong>${type_info(type)[0]}</strong><span class="small${bad ? " bad" : ""}">${text}</span></span></button>`).join(""));
+    function draw_types(tab, types) {
+        const box = $(`#${tab} .types`), buttons = $$(".type", box);
+        glide(`#${tab} .type[aria-pressed="true"]`, () => {
+            if (buttons.length !== types.length || buttons.some((button, n) => button.dataset.key !== types[n][0])) { draw(box, types.map(([type, text, bad]) => `<button class="type" type="button" data-key="${type}" aria-pressed="${type === chosen[tab].type}">
+        <span class="icon"><svg viewBox="0 0 24 24">${type_info(type)[2]}</svg></span><span><strong>${type_info(type)[0]}</strong><span class="small${bad ? " bad" : ""}">${text}</span></span></button>`).join("")); return; }
+            types.forEach(([type, text, bad], n) => { // only the choice and the counts change: the colours fade
+                buttons[n].setAttribute("aria-pressed", type === chosen[tab].type);
+                const small = $(".small", buttons[n]);
+                small.textContent = text;
+                small.classList.toggle("bad", !!bad);
+            });
+        });
+    }
     // The list under a sidebar entry: [key, label, count, colour]
-    const draw_side = (tab, items) => draw($(`[data-fold="${tab}"] ul`), items.map(([key, label, count, css]) => `<li><button class="item" type="button" data-key="${esc(key)}" aria-pressed="${key === chosen[tab].key}">
-        <span class="dot ${css || ""}"></span>${esc(label)}${count == null ? "" : `<b>${count}</b>`}</button></li>`).join(""));
+    const draw_side = (tab, items) => glide(`[data-fold="${tab}"] .item[aria-pressed="true"]`, () => draw($(`[data-fold="${tab}"] ul`), items.map(([key, label, count, css]) => `<li><button class="item" type="button" data-key="${esc(key)}" aria-pressed="${key === chosen[tab].key}">
+        <span class="dot ${css || ""}"></span>${esc(label)}${count == null ? "" : `<b>${count}</b>`}</button></li>`).join("")));
 
     const has = (row, words) => !words || Object.values(row).join(" ").toLowerCase().includes(words.toLowerCase());
 
@@ -277,8 +300,8 @@
             return [type, !history_data ? "" : !documents ? "None" : bad ? `${bad} of ${documents} failed` : `${documents}, all fine`, bad];
         }));
         const count = action => rows.filter(row => row.action === action).length;
-        draw_side("history", [["", "All", history_data && rows.length], ...Object.entries(ACTIONS).map(([key, [label, css]]) => [key, key === "note" ? "Notes" : label, history_data && count(key), css])]);
-        if (!history_data) return;
+        draw_side("history", [["", "All", history_data?.rows && rows.length], ...Object.entries(ACTIONS).map(([key, [label, css]]) => [key, key === "note" ? "Notes" : label, history_data?.rows && count(key), css])]);
+        if (!history_data?.rows) { if (history_data) $("#history .result").classList.add("busy"); return; }
         $("#history .when").textContent = history_data.kept_days ? `History is kept for ${history_data.kept_days} days` : "";
         if (!rows.length) return put("history", notice(`Nothing happened to ${type_info(state.type)[0].toLowerCase()} on these dates.`));
 
@@ -352,7 +375,7 @@
     const load_overview = () => load("overview", async () => {
         const date = iso(new Date());
         [attention, today_rows] = await Promise.all([call("attention").then(reply => reply.rows), call("history", { from_date: date, to_date: date })]);
-        return show_overview;
+        return () => { show_overview(); show_attention(); };
     });
 
     const task_button = task => {
@@ -361,11 +384,8 @@
     };
 
     function show_overview() {
-        const to_do = $("#to_do");
         if (!attention) return;
         const mine = attention.filter(task => task.state !== "waiting").length, c = companies, up = c ? c.linked.filter(row => row.state === "open").length : 0;
-        to_do.hidden = !mine;
-        to_do.textContent = mine;
         const sent = today_rows.rows.filter(row => row.action === "created" && is_invoice(row.doctype)), worth = sent.reduce((sum, row) => sum + (row.doctype === "Credit Note" ? -1 : 1) * (row.amount || 0), 0);
         const some = all_tasks ? attention : attention.slice(0, 8), latest_rows = today_rows.rows.slice(0, 8);
         put("overview", (about.live ? "" : `<div class="banner"><div><strong>Live sync is paused.</strong> Nothing goes to Tally. What you save now is sent when it is on again.</div>${about.manager ? '<button class="btn" type="button" data-do="resume">Switch on</button>' : ""}</div>`) +
@@ -418,7 +438,7 @@
         csv_history: () => save_csv(`Tally history ${type_info(chosen.history.type)[0]}.csv`, ["Time", "Action", "Document type", "Document", "Party", "Company in Tally", "ERPNext company", "Amount sent", "Voucher ID", "Who", "How", "Message"],
             history_rows().map(row => [row.time, ACTIONS[row.action][0], row.doctype, row.name, row.party, row.company, row.erp_company, row.amount, row.voucher_id, row.user, row.how, row.message])),
     };
-    const after_send = () => current === "history" ? load_history() : load_overview();
+    const after_send = () => Promise.all([current === "history" && load_history(), current === "overview" ? load_overview() : check_failures()]);
     document.addEventListener("click", async event => {
         const button = event.target.closest("[data-do]");
         if (!button || button.disabled) return;
@@ -427,6 +447,49 @@
         try { await DO[button.dataset.do](button); } catch (error) { toast(error.message, true); } finally { if (block_it && button.isConnected) button.disabled = false; }
     });
     addEventListener("keydown", event => { if (event.key === "Escape" && !$("dialog[open]")) close_panel(); });
+
+    // ---------------------------------------------------------------- Bell: the failed documents
+    let failures = null; // [{ doctype, name, party, message, time }], newest first
+    const bell = $(".bell"), alert_box = $(".alert_box");
+
+    function show_failures(list) {
+        const known = new Set((failures || []).map(row => row.doctype + row.name)), is_new = list.some(row => !known.has(row.doctype + row.name));
+        failures = list;
+        $(".alerts").hidden = false;
+        $("b", bell).hidden = !list.length;
+        $("b", bell).textContent = list.length > 99 ? "99+" : list.length;
+        bell.setAttribute("aria-label", list.length ? `${many(list.length, "failed document")}. Show them` : "No failed documents");
+        if (is_new) { bell.classList.remove("ring"); void bell.offsetWidth; bell.classList.add("ring"); }
+        const top = $(".alert_list", alert_box)?.scrollTop || 0;
+        alert_box.innerHTML = `<div class="alert_head"><strong>Not in Tally</strong>${list.length ? `<span class="badge problem">${list.length}</span>` : ""}</div><div class="alert_list">` + (!list.length ? '<div class="alert_none">Nothing failed.</div>' :
+            [...group_by(list, row => row.doctype)].map(([type, mine]) => `<h3>${esc(type_info(type)[0])} (${mine.length})</h3><ul>${mine.map(row => `<li>
+                <div><div class="name" style="white-space:normal">${link(type, row.name)}</div><div class="small">${row.party ? esc(row.party) + ", " : ""}${when(row.time)}</div></div>
+                <div>${task_button(row)}</div>
+                <div class="small">${esc(row.message.split("\n")[0])}</div></li>`).join("")}</ul>`).join("")) + "</div>" + (list.length ? '<div class="foot"><a class="btn link" href="#overview">Open Overview</a></div>' : "");
+        if ($(".alert_list", alert_box)) $(".alert_list", alert_box).scrollTop = top;
+    }
+    const open_bell = open => { alert_box.classList.toggle("open", open); bell.setAttribute("aria-expanded", open); };
+    bell.addEventListener("click", () => { const open = !alert_box.classList.contains("open"); open_bell(open); if (open) { alert_box.focus({ preventScroll: true }); check_failures(); } });
+    document.addEventListener("pointerdown", event => { if (!event.target.closest(".alerts, dialog")) open_bell(false); });
+    addEventListener("keydown", event => { if (event.key === "Escape" && alert_box.classList.contains("open") && !$("dialog[open]")) { open_bell(false); bell.focus(); } });
+    setInterval(() => { if (!document.hidden && failures) check_failures(); }, 120000); // looks again every 2 minutes
+
+    async function check_failures() {
+        try { attention = (await call("attention")).rows; show_attention(); } catch (error) { /* the bell keeps what it had; the page itself shows the error */ }
+    }
+    function show_attention() {
+        const mine = attention.filter(task => task.state !== "waiting");
+        $("#to_do").hidden = !mine.length;
+        $("#to_do").textContent = mine.length;
+        show_failures(mine);
+    }
+    alert_box.addEventListener("click", event => { if (event.target.closest("a")) open_bell(false); });
+
+    // New content comes from the side of the box that was clicked
+    const side_of = (tab, type) => {
+        const keys = $$(`#${tab} .type`).map(button => button.dataset.key), step = keys.indexOf(type) - keys.indexOf(chosen[tab].type);
+        return step > 0 ? "right" : step < 0 ? "left" : "";
+    };
 
     // ---------------------------------------------------------------- Page
     const opened = {}, SHOW = { reconcile: show_reconcile, history: show_history }, LIST = { reconcile: list_reconcile, history: list_history };
@@ -446,10 +509,10 @@
     const remember = () => history.replaceState(null, "", "#" + current + (chosen[current] ? "/" + encodeURIComponent(chosen[current].type) : ""));
 
     function mark(tab) {
-        $$(".group").forEach(button => {
+        glide('.group[aria-current="page"]', () => $$(".group").forEach(button => {
             if (button.dataset.tab === tab) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
             fold(button.dataset.tab, button.dataset.tab === tab);
-        });
+        }));
         const page = DASHBOARD.includes(tab) ? tab : "setup";
         $$(".page").forEach(part => { part.hidden = part.id !== page; }); // showing it plays the fade again
     }
@@ -480,7 +543,9 @@
         open_tab(DASHBOARD.includes(tab) ? tab : "overview");
     }
     function choose_type(tab, type) {
+        turn = side_of(tab, type);
         Object.assign(chosen[tab], { type, key: "", search: "", company: "" });
+        if (tab === "history" && history_data) history_data = { ...history_data, rows: null }; // these were of the other type
         SHOW[tab]();
         if (tab === "history" && opened.history) load_history();
     }
@@ -522,7 +587,8 @@
             remember();
         } else if (view) {
             chosen.history.view = view.dataset.view;
-            $$("[data-view]").forEach(button => button.setAttribute("aria-pressed", button === view));
+            turn = view.dataset.view === "date" ? "right" : "left";
+            glide('.switch [aria-pressed="true"]', () => $$("[data-view]").forEach(button => button.setAttribute("aria-pressed", button === view)));
             list_history();
         } else if (head) {
             const open = head.getAttribute("aria-expanded") !== "true";
@@ -536,7 +602,7 @@
         }
     });
     $("main").addEventListener("input", event => {
-        if (event.target.closest(".tools") && event.target.type === "search") { chosen[current].search = event.target.value.trim(); LIST[current](); }
+        if (event.target.closest(".tools") && event.target.type === "search") { chosen[current].search = event.target.value.trim(); if (current !== "history" || history_data?.rows) LIST[current](); }
     });
     $("main").addEventListener("change", event => {
         if (event.target.matches(".tools select")) { chosen.history.company = event.target.value; list_history(); }

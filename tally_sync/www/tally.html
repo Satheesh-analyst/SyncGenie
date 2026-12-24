@@ -12,7 +12,10 @@
     <button class="menu" type="button" aria-label="Open menu" aria-controls="side"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     <img class="brand" src="/assets/tally_sync/images/logo.svg" alt="">
     <h1>Tally Sync Master Dashboard <span><i style="font-style:normal">- </i><b id="site" style="font-weight:inherit"></b></span></h1>
-    <a href="/app">Back to ERPNext</a>
+    <div class="alerts" hidden>
+        <button class="bell" type="button" aria-expanded="false" aria-controls="alert_box"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0112 0v5l2 2H4zM10 21h4"/></svg><b hidden></b></button>
+        <div class="alert_box" id="alert_box" role="dialog" aria-label="Failed documents" tabindex="-1"></div>
+    </div>
 </header>
 <div class="layout">
     <nav class="side" id="side" aria-label="Dashboard">
