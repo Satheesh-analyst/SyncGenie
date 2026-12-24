@@ -12,7 +12,7 @@
   const SEND = { Save: "On save", Submit: "On submit", Manual: "Button only" };
   const BUILT_IN = [
     ["sync_customers", "Customers", "Ledger with all addresses, phone numbers, bank accounts and GST details", "On save", '<circle cx="12" cy="8" r="3.600"/><path d="M4.800 20c.6-4 3.400-6 7.200-6s6.600 2 7.200 6"/>'],
-    ["sync_items", "Items", "Stock item with its unit, stock group and HSN code", "On save", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>'],
+    ["sync_items", "Items", "New items only: stock item with its unit, stock group and HSN code", "On creation", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>'],
     ["sync_invoices", "Sales invoices and credit notes", "With the figures confirmed in the Sync popup. Cancelled or deleted in ERPNext: done in Tally too", "Sync button", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>']];
 
   /* ---------------------------------------------------------------- frame */

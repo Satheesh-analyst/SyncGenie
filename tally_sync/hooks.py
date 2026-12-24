@@ -41,7 +41,7 @@ doc_events = {
     "Address": _SAVE,
     "Contact": _SAVE,
     "Bank Account": _SAVE,
-    "Item": _SAVE,
+    "Item": {"after_insert": "tally_sync.events.on_document"},  # new items only
     "Sales Invoice": {
         "on_cancel": "tally_sync.events.on_document",
         "on_trash": "tally_sync.events.on_document",

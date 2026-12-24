@@ -79,7 +79,10 @@ ok("customer created", led is not None and history("ARJUN M")[-1]["action"] == "
 ok("customer details", led.findtext("PARENT") == "Sundry Debtors" and led.findtext(".//GSTIN") == "33ABCDE1234F1Z5" and led.findtext(".//PINCODE") == "641001")
 a = frappe.get_doc("Address", "Arjun-Billing"); a.pincode = "641002"; a.save(); sim.flush()
 ok("address edit updates ledger", B["Ledger"]["arjun m"].findtext(".//PINCODE") == "641002" and history("ARJUN M")[-1]["action"] == "altered")
-i = frappe.get_doc("Item", "SL001"); i.save(); sim.flush()
+n = len(TALLY.requests); frappe.get_doc("Item", "SL001").save(); sim.flush(); ok("saving an existing item sends nothing", len(TALLY.requests) == n and "sl001" not in B["StockItem"])
+i = new("Item", name="SL-NEW", item_name="New one", item_group="Sliding", stock_uom="Nos", is_stock_item=1, gst_hsn_code="7610").insert(); sim.flush(); ok("a new item is created", "sl-new" in B["StockItem"] and history("SL-NEW")[-1]["action"] == "created", history("SL-NEW"))
+n = len(TALLY.requests); i.gst_hsn_code = "9999"; i.save(); sim.flush(); ok("changing it later sends nothing", len(TALLY.requests) == n and B["StockItem"]["sl-new"].findtext(".//HSNCODE") == "7610")
+live_sync.push_item("SL001")
 ok("item with groups and unit", "sl001" in B["StockItem"] and "sliding" in B["StockGroup"] and "windows" in B["StockGroup"] and "nos" in B["Unit"], history("SL001"))
 DB["Customer"]["ARJUN MOHAN"] = {**DB["Customer"].pop("ARJUN M"), "name": "ARJUN MOHAN"}
 DB["Address"]["Arjun-Billing"]["links"][0]["link_name"] = "ARJUN MOHAN"
@@ -89,7 +92,7 @@ ok("rename keeps one ledger", "arjun mohan" in B["Ledger"] and "arjun m" not in 
 api.save_settings({"customer_companies": "The company of the customer's Lead"}); frappe.get_doc("Customer", "Kavi & Sons").save(); sim.flush()
 ok("lead rule: named in the list, not retried", task("Kavi & Sons")["state"] == "blocked" and "no Lead" in task("Kavi & Sons")["message"] and not live_sync.failed_names("Customer"), task("Kavi & Sons"))
 api.save_settings({"customer_companies": "All linked companies"}); r = api.send_again("Customer", "Kavi & Sons"); ok("send again", r["status"] == "Success" and "kavi & sons" in B["Ledger"] and not task("Kavi & Sons"), r)
-api.save_settings({"sync_items": 0}); n = len(TALLY.requests); frappe.get_doc("Item", "SL001").save(); sim.flush(); ok("items switched off", len(TALLY.requests) == n); api.save_settings({"sync_items": 1})
+api.save_settings({"sync_items": 0}); n = len(TALLY.requests); new("Item", name="SL-OFF", item_name="x", item_group="Sliding", stock_uom="Nos").insert(); sim.flush(); ok("items switched off", len(TALLY.requests) == n); api.save_settings({"sync_items": 1})
 
 # --- sales invoice: only the popup's figures, once
 KS = dict(party="Kavi & Sons")

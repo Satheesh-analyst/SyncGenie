@@ -269,7 +269,7 @@ class Document:
     def insert(self, ignore_permissions=None, ignore_links=None, set_name=None):
         if self.doctype.startswith("Tally "): self.name = set_name  # as Frappe: a hash name replaces the one given
         self.name = self.name or uuid.uuid4().hex[:10]
-        self.controller("validate"); self.store(); self.controller("on_update"); fire(self, "on_update")
+        self.controller("validate"); self.store(); self.controller("on_update"); fire(self, "after_insert"); fire(self, "on_update")
         return self
     def save(self, ignore_permissions=None):
         if self.meta_.issingle: self.name = self.doctype
@@ -534,7 +534,7 @@ def demo():
     new("Lead", name="L-ARJUN", lead_name="Arjun", company=CO).insert()
     for n in ("ARJUN M",): DB["Customer"][n]["lead_name"] = "L-ARJUN"; get_doc("Customer", n).save()
     get_doc("Customer", "Kavi & Sons").save()
-    for n in ("SL001", "SLM001"): DB["Item"][n]["item_defaults"] = [{"company": CO}]; get_doc("Item", n).save()
+    for n in ("SL001", "SLM001"): DB["Item"][n]["item_defaults"] = [{"company": CO}]; tally.push_item(n)
     flush()
     today = datetime.date.today().isoformat()
     def make(name, who="meena@example.com", sync=True, **kw):

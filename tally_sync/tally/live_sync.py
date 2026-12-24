@@ -487,6 +487,8 @@ def handle(doc, method=None):
         return {"on_cancel": _on_cancel, "on_trash": _on_trash, "after_delete": _after_delete}[method](doc)
     if doc.get("disabled"):
         return
+    if doctype == "Item" and method != "after_insert" and not (getattr(doc, "flags", None) or {}).get("in_insert"):
+        return  # only a new item goes to Tally; a later save changes nothing there
     if doctype == "Sales Invoice" and (
         doc.docstatus != 1 or doc.get("is_return") or not cint(conf("tally_invoice_auto_sync"))
     ):
@@ -1036,7 +1038,7 @@ def customer_ledger_xml(doc, alter=False):
 
 customer_payload = customer_ledger_xml
 
-# ================================================================ 2. ITEM  ->  Stock Item (create / alter)
+# ================================================================ 2. ITEM  ->  Stock Item (create only)
 
 def item_erp_companies(doc):
     companies = [row.company for row in (doc.get("item_defaults") or []) if row.get("company")]
@@ -1052,7 +1054,7 @@ def item_tally_companies(doc):
 
 @_in_turn
 def push_item(item_code):
-    """Create the Stock Item (or alter it if it exists) in the Tally company matched to the item."""
+    """Create the Stock Item in the Tally company matched to the item. One that is already there is not changed."""
     doc = frappe.get_doc("Item", item_code)
     previous = last_error("Item", item_code)
     try:
@@ -1070,7 +1072,7 @@ def push_item(item_code):
     for company in targets:
         try:
             company = resolve_open(company, open_now)
-            results[company] = upsert_item(doc, company)
+            results[company] = create_item(doc, company)
         except Exception as e:
             results[company] = f"failed: {e}"
             errors.append(e)
@@ -1089,11 +1091,10 @@ def push_item(item_code):
     return {"ok": not errors, "companies": results, "fatal": fatal, "company_error": company_error}
 
 
-def upsert_item(doc, company, alter_existing=True):
+def create_item(doc, company):
     """Unit and stock group first (if missing), then the stock item. Verified by reading back."""
     have_items = fetch_names("StockItem", company)
-    exists = doc.name.lower() in have_items
-    if exists and not alter_existing:
+    if doc.name.lower() in have_items:
         return "exists"
 
     have_units, have_groups = fetch_names("Unit", company), fetch_names("StockGroup", company)
@@ -1109,20 +1110,20 @@ def upsert_item(doc, company, alter_existing=True):
             if not result["ok"]:
                 raise TallyError(f"Creating {label} in Tally failed: {result['error']}", xml, text)
 
-    result, xml, text = import_masters(item_payload(doc, parent, alter=exists), company)
+    result, xml, text = import_masters(item_payload(doc, parent), company)
     if not result["ok"]:
         raise TallyError(result["error"], xml, text)
     if doc.name.lower() not in fetch_names("StockItem", company):
         raise TallyError(f"Tally replied OK but stock item '{doc.name}' is not in company '{company}'.", xml, text)
 
-    action = "created" if result.get("created") else "altered"
+    action = "created"
     extra = f" (also created {', '.join(created)})" if created else ""
     log_sync("Item", doc.name, company, "Success", action,
              f"Stock item '{doc.name}' {action} in '{company}' and verified in Tally{extra}.", xml, text)
     return action
 
 
-def item_payload(doc, parent, alter=False):
+def item_payload(doc, parent):
     """Stock Item as in Tally's screen:
        Name = Item Code, (alias) = Item Name, Under = Item Group, Units = Stock UOM,
        Maintain in batches = No, GST applicability = Applicable, Type of Supply = Goods/Services,
@@ -1136,10 +1137,10 @@ def item_payload(doc, parent, alter=False):
     supply = "Goods" if doc.get("is_stock_item", 1) else "Services"
 
     parts = [
-        f'<STOCKITEM NAME="{esc(doc.name)}" ACTION="{"Alter" if alter else "Create"}">',
+        f'<STOCKITEM NAME="{esc(doc.name)}" ACTION="Create">',
         f'<NAME.LIST TYPE="String">{name_list}</NAME.LIST>',
         f"<PARENT>{esc(parent)}</PARENT>",
-        "" if alter else f"<BASEUNITS>{esc(doc.stock_uom)}</BASEUNITS>",  # units never changed on alter
+        f"<BASEUNITS>{esc(doc.stock_uom)}</BASEUNITS>",
         "<ISBATCHWISEON>No</ISBATCHWISEON>",
         "<GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE>",
         f"<GSTTYPEOFSUPPLY>{supply}</GSTTYPEOFSUPPLY>",
@@ -1211,7 +1212,7 @@ def push_sales_invoice(invoice, force=False):
         company = get_company(doc.company)
         company = resolve_open(company, list_open_companies())
         for code in dict.fromkeys(row.item_code for row in doc.items):
-            upsert_item(frappe.get_doc("Item", code), company, alter_existing=False)  # create if missing
+            create_item(frappe.get_doc("Item", code), company)  # create if missing
         lines = voucher_lines(doc)
         party = check_invoice_masters(doc, company, lines)
         xml = sales_invoice_payload(doc, company, party, lines)
@@ -1505,7 +1506,7 @@ def _push_configured(doc, data, from_queue=False):
             return found
         party = check_invoice_masters(doc, company, lines)  # ledgers and customer: nothing is created when one is missing
         for code in dict.fromkeys(i["item"] for i in lines["items"]):
-            upsert_item(frappe.get_doc("Item", code), company, alter_existing=False)  # create if missing
+            create_item(frappe.get_doc("Item", code), company)  # create if missing
         xml = sales_invoice_payload(doc, company, party, lines)
         attempted = True
         _cache().hset(_UNSURE_KEY, name, json.dumps({"total": lines["total"], "by": frappe.session.user}))

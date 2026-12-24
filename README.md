@@ -9,7 +9,7 @@ Tally is a trademark of Tally Solutions Pvt. Ltd. This app is not made or endors
 | In ERPNext | In Tally | When |
 |---|---|---|
 | Customer, with all addresses, contacts, bank accounts, GSTIN and PAN | Ledger | On save |
-| Item, with its unit, item group and HSN code | Stock item, unit, stock group | On save |
+| Item, with its unit, item group and HSN code | Stock item, unit, stock group | When the item is created. Later changes are not sent. |
 | Sales Invoice | Sales voucher | **Sync** button |
 | Credit note (Sales Invoice with Is Return) | Credit Note voucher | **Sync** button |
 | Cancel a synced invoice | Voucher is cancelled | On cancel |
