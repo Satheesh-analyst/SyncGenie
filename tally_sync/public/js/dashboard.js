@@ -282,13 +282,23 @@
 
     // ---------------------------------------------------------------- History
     let history_data = null;
-    const ACTIONS = { created: ["Created", "ok"], altered: ["Altered", ""], cancelled: ["Cancelled", ""], deleted: ["Deleted", ""], failed: ["Failed", "problem"], waiting: ["Waiting", "info"], note: ["Note", "info"] };
-    const act = row => badge(ACTIONS[row.action][1], ACTIONS[row.action][0]);
+    const ACTIONS = { created: ["Created", "ok"], altered: ["Altered", ""], cancelled: ["Cancelled", ""], deleted: ["Deleted", ""], failed: ["Failed", "problem"], waiting: ["Waiting", "info"], note: ["Note", "info"], earlier: ["Earlier tries", ""] };
+    const action_text = row => row.was ? `${ACTIONS[row.was][0]} earlier` : ACTIONS[row.action][0];
+    const act = row => badge(ACTIONS[row.action][1], action_text(row));
     const is_invoice = type => type === "Sales Invoice" || type === "Credit Note";
     const latest = rows => rows.find(row => row.action !== "note") || rows[0]; // rows come newest first
+    // A failed or waiting try is over once a later one ended differently: it is no longer Failed or Waiting, only history
+    function mark_earlier(rows) {
+        group_by(rows, row => row.doctype + "/" + row.name).forEach(mine => {
+            const now = latest(mine).action;
+            mine.forEach(row => { if (["failed", "waiting"].includes(row.action) && row.action !== now) { row.was = row.action; row.action = "earlier"; } });
+        });
+        return rows;
+    }
 
     const load_history = () => load("history", async () => {
         history_data = await call("history", { ...Object.fromEntries(new FormData($("#history form"))), document_type: chosen.history.type });
+        mark_earlier(history_data.rows);
         return show_history;
     });
 
@@ -375,6 +385,7 @@
     const load_overview = () => load("overview", async () => {
         const date = iso(new Date());
         [attention, today_rows] = await Promise.all([call("attention").then(reply => reply.rows), call("history", { from_date: date, to_date: date })]);
+        mark_earlier(today_rows.rows);
         return () => { show_overview(); show_attention(); };
     });
 
@@ -436,7 +447,7 @@
         csv_reconcile: () => save_csv(`Reconciliation ${compared.tally_company}.csv`, ["Invoice date", "Number", "Type", "Customer", "ERPNext state", "ERPNext amount", "Sent amount", "Sent at", "Sent by", "Tally state", "Tally amount", "Tally voucher ID", "Result", "Note"],
             reconcile_rows().map(row => [row.date, row.name || row.tally_number, type_of(row), row.party, row.erp_state, row.erp_amount, row.sent, row.sent_at, row.sent_by, row.tally_state, row.tally_amount, row.voucher_id, row.status, row.note])),
         csv_history: () => save_csv(`Tally history ${type_info(chosen.history.type)[0]}.csv`, ["Time", "Action", "Document type", "Document", "Party", "Company in Tally", "ERPNext company", "Amount sent", "Voucher ID", "Who", "How", "Message"],
-            history_rows().map(row => [row.time, ACTIONS[row.action][0], row.doctype, row.name, row.party, row.company, row.erp_company, row.amount, row.voucher_id, row.user, row.how, row.message])),
+            history_rows().map(row => [row.time, action_text(row), row.doctype, row.name, row.party, row.company, row.erp_company, row.amount, row.voucher_id, row.user, row.how, row.message])),
     };
     const after_send = () => Promise.all([current === "history" && load_history(), current === "overview" ? load_overview() : check_failures()]);
     document.addEventListener("click", async event => {
