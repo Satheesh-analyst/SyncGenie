@@ -63,5 +63,7 @@ dt("SyncGenie Activity", [f("time", "Datetime", in_list_view=1, search_index=1, 
     f("tally_company", "Data", in_standard_filter=1, **ro), f("amount", "Currency", **ro), f("voucher_id", "Data", "Tally Voucher ID", **ro),
     f("sb1", "Section Break", "Details"), f("message", "Text", **ro), f("details", "Code", **ro), f("source", "Data", hidden=1, search_index=1, **ro)],
     autoname="hash", in_create=1, sort_field="time", permissions=LOOK)
+dt("SyncGenie Payment", [f("paid_on", "Date", "Paid on", reqd=1, in_list_view=1), f("amount", "Currency", reqd=1, in_list_view=1), f("plan", "Data", in_list_view=1),
+    f("invoice_no", "Data", "Invoice number", in_list_view=1), f("valid_till", "Date", "Valid until", in_list_view=1), f("note", "Data")], autoname="hash", sort_field="paid_on")
 dt("SyncGenie Memory", [f("topic", "Data", reqd=1, in_list_view=1, search_index=1, **ro), f("entry", "Data", reqd=1, in_list_view=1, **ro), f("value", "Long Text", **ro)],
     autoname="prompt", in_create=1, permissions=LOOK[:1])

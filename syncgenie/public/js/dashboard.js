@@ -1,5 +1,5 @@
-/* SyncGenie: the page frame and the dashboard (overview, reconciliation, history, company status).
-   Plain JavaScript, so no build step is needed. The setup screens are in setup.js, loaded for managers only. */
+/* SyncGenie: the page frame, the search, and the daily pages (overview, document reconciliation, activity, one document, company status).
+   Plain JavaScript, so no build step is needed. setup.js: the setup screens, for managers only. bank.js: bank reconciliation. account.js: subscription, billing, about. */
 (() => {
     "use strict";
     const API = "/api/method/syncgenie.tally.dashboard.get_data";
@@ -29,9 +29,11 @@
         Item: ["Items", "item", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>'],
     };
     const OTHER = '<path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5"/>';
+    TYPES.All = ["All doctypes", "", '<path d="M3 12h4l3-8 4 16 3-8h4"/>'];
     const type_info = type => TYPES[type] || [type.endsWith("y") ? type.slice(0, -1) + "ies" : type + "s", type.toLowerCase().replace(/ /g, "-"), OTHER];
     const address = (type, name) => `/app/${type_info(type)[1]}/${encodeURIComponent(name)}`;
-    const link = (type, name) => `<a href="${address(type, name)}">${esc(name)}</a>`;
+    // A name opens its page in SyncGenie; ERPNext's own form is one click further
+    const link = (type, name) => `<a href="#document/${encodeURIComponent(type)}/${encodeURIComponent(name)}">${esc(name)}</a>`;
     const notice = html => `<div class="notice">${html}</div>`;
     const badge = (css, text) => `<span class="badge ${css}">${esc(text)}</span>`;
 
@@ -64,8 +66,9 @@
         throw error;
     }
     const call = (action, args = {}) => request(API + "?" + new URLSearchParams({ action, ...args }));
-    const api = (method, args = {}) => request(`/api/method/syncgenie.api.${method}`, {
+    const server = (path, args = {}) => request(`/api/method/syncgenie.${path}`, {
         method: "POST", body: JSON.stringify(args), headers: { "Content-Type": "application/json", "X-Frappe-CSRF-Token": document.body.dataset.csrf } });
+    const api = (method, args) => server("api." + method, args);
 
     function toast(message, bad) {
         const box = document.createElement("div");
@@ -155,7 +158,7 @@
     // What is chosen on each page
     const chosen = {
         reconcile: { type: "Sales Invoice", key: "", search: "" },
-        history: { type: "Sales Invoice", key: "", search: "", view: "document", company: "" },
+        history: { type: "All", key: "", search: "", view: "document", company: "" },
     };
 
     // Keeps the focus where it was when a list is drawn again
@@ -178,9 +181,9 @@
             });
         });
     }
-    // The list under a sidebar entry: [key, label, count, colour]
-    const draw_side = (tab, items) => glide(`[data-fold="${tab}"] .item[aria-pressed="true"]`, () => draw($(`[data-fold="${tab}"] ul`), items.map(([key, label, count, css]) => `<li><button class="item" type="button" data-key="${esc(key)}" aria-pressed="${key === chosen[tab].key}">
-        <span class="dot ${css || ""}"></span>${esc(label)}${count == null ? "" : `<b>${count}</b>`}</button></li>`).join("")));
+    // The buttons that narrow a list: [key, label, count, colour]
+    const draw_side = (tab, items) => draw($(`#${tab} .chips`), items.filter(([key, , count]) => !key || count || key === chosen[tab].key).map(([key, label, count, css]) => `<button class="pick_chip" type="button" data-key="${esc(key)}" aria-pressed="${key === chosen[tab].key}">
+        ${key ? `<span class="dot ${css || ""}"></span>` : ""}${esc(label)}${count == null ? "" : ` <b>${count}</b>`}</button>`).join(""));
 
     const has = (row, words) => !words || Object.values(row).join(" ").toLowerCase().includes(words.toLowerCase());
 
@@ -206,8 +209,6 @@
 
     function show_companies() {
         const c = companies, list = names => names.map(name => `<div>${esc(name)}</div>`).join(""), up = c.linked.filter(row => row.state === "open").length;
-        $('[data-fold="companies"] ul').innerHTML = c.linked.map(row =>
-            `<li class="item"><span class="dot ${STATES[row.state][0]}"></span>${esc(row.erpnext[0] || row.tally)}<b>${STATES[row.state][1]}</b></li>`).join("");
         put("companies", (c.error ? `<div class="line">${notice(`<span class="text_problem">Tally did not answer.</span> ${esc(c.error)}`)}</div>` : "") +
             stats([["Tally", c.error ? "No answer" : "Connected", `Checked ${companies_time}`, c.error ? "text_problem" : ""], ["Up", up, `of ${c.linked.length} linked companies`],
                 ["Not up", c.linked.length - up, "Open them in Tally to sync"], ["Waiting to be sent", c.waiting, "Sent every 10 minutes"]]) +
@@ -299,27 +300,28 @@
     }
 
     const load_history = () => load("history", async () => {
-        history_data = await call("history", { ...Object.fromEntries(new FormData($("#history form"))), document_type: chosen.history.type });
+        history_data = await call("history", { ...Object.fromEntries(new FormData($("#history form"))), document_type: chosen.history.type === "All" ? "" : chosen.history.type });
         mark_earlier(history_data.rows);
         return show_history;
     });
 
     function show_history() {
-        const state = chosen.history, rows = history_data?.rows || [], types = history_data?.types || {}, docs = group_by(rows, row => row.name);
+        const state = chosen.history, rows = history_data?.rows || [], types = history_data?.types || {}, docs = group_by(rows, row => row.doctype + "/" + row.name);
         const failing = map => [...map.values()].filter(list => latest(list).action === "failed").length;
-        draw_types("history", [...new Set([...Object.keys(TYPES), ...Object.keys(types).sort(), state.type])].map(type => {
-            const { documents = 0, failed: bad = 0 } = types[type] || {};
+        const sum = Object.values(types).reduce((all, one) => ({ documents: all.documents + one.documents, failed: all.failed + one.failed }), { documents: 0, failed: 0 });
+        draw_types("history", [...new Set(["All", ...Object.keys(TYPES).filter(type => type !== "All"), ...Object.keys(types).sort(), state.type])].map(type => {
+            const { documents = 0, failed: bad = 0 } = type === "All" ? sum : types[type] || {};
             return [type, !history_data ? "" : !documents ? "None" : bad ? `${bad} of ${documents} failed` : `${documents}, all fine`, bad];
         }));
         const count = action => rows.filter(row => row.action === action).length;
         draw_side("history", [["", "All", history_data?.rows && rows.length], ...Object.entries(ACTIONS).map(([key, [label, css]]) => [key, key === "note" ? "Notes" : label, history_data?.rows && count(key), css])]);
         if (!history_data?.rows) { if (history_data) $("#history .result").classList.add("busy"); return; }
         $("#history .when").textContent = history_data.kept_days ? `Activity is kept for ${history_data.kept_days} days` : "";
-        if (!rows.length) return put("history", notice(`Nothing happened to ${type_info(state.type)[0].toLowerCase()} on these dates.`));
+        if (!rows.length) return put("history", notice(state.type === "All" ? "No activity on these dates." : `Nothing happened to ${type_info(state.type)[0].toLowerCase()} on these dates.`));
 
         const bad = failing(docs), names = [...new Set(rows.map(row => row.company).filter(Boolean))].sort();
         if (!names.includes(state.company)) state.company = "";
-        put("history", stats([[type_info(state.type)[0], docs.size, "with activity on these dates"], ["Activities", rows.length, `${count("created")} created, ${count("altered")} altered`],
+        put("history", stats([[state.type === "All" ? "Documents" : type_info(state.type)[0], docs.size, "with activity on these dates"], ["Activities", rows.length, `${count("created")} created, ${count("altered")} altered`],
             ["Failed now", bad, bad ? "The last try did not work" : "Every last try worked", bad ? "text_problem" : ""], ["Last activity", clock(rows[0].time.slice(11)), `${day(rows[0].time)}, ${esc(rows[0].user)}`]]) +
             (history_data.total > rows.length ? `<p class="line">Only the newest ${rows.length} of ${history_data.total} activities are loaded. Choose fewer days to see the rest.</p>` : "") +
             `<div class="tools"><div class="switch" role="group" aria-label="Group by">${[["document", "By document"], ["date", "By date"]].map(([key, label]) =>
@@ -351,6 +353,9 @@
         });
         return steps;
     }
+    const story = (whole, more = "") => `<ul class="story">${steps_of(whole).map(({ row, css, label, how, erp }) => `<li><div>${badge(css, label)}<div class="small">${esc(how)}</div></div>
+        <div>${when(row.time)}<div class="small">${esc(row.user)}</div></div><div>${erp ? `<div>${esc(row.erp_company)}</div>` : `<div>${esc(row.company)}${row.amount == null ? "" : ` <span class="amount">${money(row.amount)}</span>`}</div><div class="small">${details(row)}</div>${about.manager ? `<button class="btn link" type="button" data-do="details" data-log="${esc(row.log)}" data-name="${esc(row.name)}">Technical details</button>` : ""}`}</div></li>`).join("")}${more}</ul>`;
+    const send_again_button = (type, name) => `<button class="btn" type="button" data-do="send" data-type="${esc(type)}" data-name="${esc(name)}">Send again</button>`;
     const no_company = '<span class="small">Not recorded</span>';
 
     const history_rows = () => {
@@ -361,19 +366,19 @@
     function list_history() {
         const state = chosen.history, all = history_data.rows, rows = history_rows();
         $("#history .count").textContent = rows.length === all.length ? many(all.length, "activity", "activities") : `${rows.length} of ${many(all.length, "activity", "activities")}`;
-        const box = $("#history .list"), invoice = is_invoice(state.type) || all.some(row => row.party || row.amount != null);
+        const box = $("#history .list"), many_types = state.type === "All", invoice = is_invoice(state.type) || all.some(row => row.party || row.amount != null);
         if (!rows.length) { box.innerHTML = notice("Nothing matches your choice."); return; }
         if (state.view === "date") {
             const today = iso(new Date()), yesterday = iso(new Date(Date.now() - 864e5));
             box.innerHTML = [...group_by(rows, row => row.time.slice(0, 10))].map(([date, mine]) => block("date " + date, date === today ? "Today" : date === yesterday ? "Yesterday" : day(date), mine.length, "",
                 date === today || date === yesterday ? day(date) : "", table(
                     [["Time", "nowrap"], ["Action"], [invoice ? "Number" : "Name"], ...(invoice ? [["Party"]] : []), ["Company in Tally"], ...(invoice ? [["Amount sent", "num"]] : []), ["Who"], ["Details", "message"]],
-                    mine.map(row => [clock(row.time.slice(11)), `${act(row)}<div class="small">${esc(row.how)}</div>`, `<div class="name">${row.action === "deleted" ? esc(row.name) : link(state.type, row.name)}</div>`,
+                    mine.map(row => [clock(row.time.slice(11)), `${act(row)}<div class="small">${esc(row.how)}</div>`, `<div class="name">${link(row.doctype, row.name)}</div>${many_types ? `<div class="small">${esc(row.doctype)}</div>` : ""}`,
                         ...(invoice ? [esc(row.party)] : []), esc(row.company) || no_company, ...(invoice ? [row.amount == null ? "" : `<div class="amount">${money(row.amount)}</div>`] : []), esc(row.user), `<div class="small">${esc(row.message.split("\n")[0])}</div>`])))).join("");
             return;
         }
         // By document: failed ones first, each with its story
-        const everything = group_by(all, row => row.name), docs = [...group_by(rows, row => row.name)].map(([name, mine]) => ({ name, mine, last: latest(everything.get(name)), whole: everything.get(name) }));
+        const by = row => row.doctype + "/" + row.name, everything = group_by(all, by), docs = [...group_by(rows, by)].map(([key, mine]) => ({ name: mine[0].name, type: mine[0].doctype, mine, last: latest(everything.get(key)), whole: everything.get(key) }));
         const parts = [["failed", "Failed", "problem", "The last try did not work"], ["fine", "Up to date", "ok", "The last try worked"], ["gone", "Cancelled or deleted", "", ""]];
         const part_of = doc => doc.last.action === "failed" ? "failed" : ["cancelled", "deleted"].includes(doc.last.action) ? "gone" : "fine";
         box.innerHTML = parts.map(([part, title, css, note]) => {
@@ -383,16 +388,30 @@
                 mine.map((doc, n) => {
                     const party = doc.whole.find(row => row.party)?.party, sent = doc.whole.find(row => row.amount != null)?.amount, places = [...new Set(doc.whole.map(row => row.company).filter(Boolean))];
                     return `<div class="doc"><div class="doc_row"><div class="no">${n + 1}</div>
-                        <div><div class="name">${doc.last.action === "deleted" ? esc(doc.name) : link(state.type, doc.name)}</div>${party ? `<div class="small">${esc(party)}</div>` : ""}</div>
+                        <div><div class="name">${link(doc.type, doc.name)}</div>${many_types ? `<div class="small">${esc(doc.type)}</div>` : ""}${party ? `<div class="small">${esc(party)}</div>` : ""}</div>
                         <div>${places.map(esc).join("<br>") || no_company}</div>
                         <div>${act(doc.last)}<div class="small">${when(doc.last.time)}, ${esc(doc.last.user)}</div></div>
                         <div class="num${sent == null ? " empty" : ""}">${sent == null ? "" : `<div class="amount">${money(sent)}</div>`}</div>
                         <button class="toggle" type="button" aria-expanded="false" aria-label="${esc(doc.name)}: ${many(steps_of(doc.whole).length, "step")}">${many(steps_of(doc.whole).length, "step")}${ARROW}</button></div>
-                        <div class="fold"><div><ul class="story">${steps_of(doc.whole).map(({ row, css, label, how, erp }) => `<li><div>${badge(css, label)}<div class="small">${esc(how)}</div></div>
-                            <div>${when(row.time)}<div class="small">${esc(row.user)}</div></div><div>${erp ? `<div>${esc(row.erp_company)}</div>` : `<div>${esc(row.company)}${row.amount == null ? "" : ` <span class="amount">${money(row.amount)}</span>`}</div><div class="small">${details(row)}</div>${about.manager ? `<button class="btn link" type="button" data-do="details" data-log="${esc(row.log)}" data-name="${esc(row.name)}">Technical details</button>` : ""}`}</div></li>`).join("")}${
-                                doc.last.action === "failed" && ["Customer", "Item"].includes(state.type) ? `<li><div class="does"><button class="btn" type="button" data-do="send" data-type="${esc(state.type)}" data-name="${esc(doc.name)}">Send again</button></div></li>` : ""}</ul></div></div></div>`;
+                        <div class="fold"><div>${story(doc.whole, doc.last.action === "failed" && ["Customer", "Item"].includes(doc.type) ? `<li><div class="does">${send_again_button(doc.type, doc.name)}</div></li>` : "")}</div></div></div>`;
                 }).join(""));
         }).join("");
+    }
+
+    // ---------------------------------------------------------------- One document
+    let document_shown = null;
+    async function show_document([type, name]) {
+        document_shown = [type, name];
+        const { rows, task } = await call("document", { document_type: type, name });
+        if (document_shown?.[1] !== name || document_shown[0] !== type) return "";
+        const known = mark_earlier(rows), last = known.length && latest(known), of = key => known.find(row => row[key])?.[key];
+        const gone = last && last.action === "deleted", real = of("doctype") || type;
+        return `<div class="title"><div><h2>${esc(name)}</h2><p>${esc(real)}${of("party") ? `, ${esc(of("party"))}` : ""}</p></div><div class="row">${task ? task_button(task) : last && last.action === "failed" && ["Customer", "Item"].includes(real) ? send_again_button(real, name) : ""}${gone ? "" : `<a class="btn" href="${address(real, name)}">Open in ERPNext</a>`}</div></div>` +
+            (task ? `<div class="note ${TASKS[task.state][0] === "problem" ? "bad" : ""}"><strong>${TASKS[task.state][1]}</strong><br>${esc(task.message)}</div>` : "") +
+            (!known.length ? notice("Nothing is recorded for this document. It was not sent yet, or its activity is older than the days SyncGenie keeps.") :
+                stats([["Last action", ACTIONS[last.action][0], when(last.time), last.action === "failed" ? "text_problem" : ""], ["Company in Tally", `<span style="font-size:15px;color:inherit">${esc(of("company")) || "Not recorded"}</span>`, esc(of("erp_company"))],
+                    ["Amount sent", of("amount") ? money(of("amount")) : "None", of("voucher_id") ? `Voucher ID ${esc(of("voucher_id"))}` : "&nbsp;"], ["Steps", steps_of(known).length, `Since ${when(known.at(-1).time)}`]]) +
+                `<div class="block"><div class="block_head"><h3>What happened</h3></div>${story(known)}</div>`);
     }
 
     // ---------------------------------------------------------------- Overview
@@ -425,11 +444,11 @@
                 <div>${badge(...TASKS[task.state])}<div class="small">${when(task.time)}</div></div>
                 <div><div class="name" style="white-space:normal">${link(task.doctype, task.name)}</div><div class="small">${esc(task.doctype)}${task.party ? `, ${esc(task.party)}` : ""}</div></div>
                 <div class="small">${esc(task.message.split("\n")[0])}</div>
-                <div class="does">${task_button(task)}<a class="btn" href="${address(task.doctype, task.name)}">Open</a></div></div>`).join("") +
+                <div class="does">${task_button(task)}<a class="btn" href="#document/${encodeURIComponent(task.doctype)}/${encodeURIComponent(task.name)}">Open</a></div></div>`).join("") +
                 (attention.length > some.length ? `<div class="foot"><button class="btn link" type="button" data-do="all_tasks">Show all ${attention.length}</button></div>` : "")
                 : '<div class="calm"><svg viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></svg><div><strong>All clear</strong><div class="small">Nothing failed and nothing is waiting. Invoices not sent yet are under <a href="#reconcile">Reconciliation</a>.</div></div></div>') +
             block("latest", "Today", today_rows.total, "", "", latest_rows.length ? table([["Time", "nowrap"], ["Action"], ["Document"], ["Party"], ["Company in Tally"], ["Amount sent", "num"], ["Who"]], latest_rows.map(row => [
-                clock(row.time.slice(11)), act(row), `<div class="name">${row.action === "deleted" ? esc(row.name) : link(row.doctype, row.name)}</div><div class="small">${esc(row.doctype)}</div>`, esc(row.party), esc(row.company) || no_company,
+                clock(row.time.slice(11)), act(row), `<div class="name">${link(row.doctype, row.name)}</div><div class="small">${esc(row.doctype)}</div>`, esc(row.party), esc(row.company) || no_company,
                 row.amount == null ? "" : `<div class="amount">${money(row.amount)}</div>`, esc(row.user)])) + '<div class="foot"><a class="btn link" href="#history">Open activity</a></div>' : '<div class="calm"><div class="small">Nothing was sent today yet.</div></div>'));
     }
 
@@ -466,7 +485,7 @@
         csv_history: () => save_csv(`Tally activity ${type_info(chosen.history.type)[0]}.csv`, ["Time", "Action", "Document type", "Document", "Party", "Company in Tally", "ERPNext company", "Amount sent", "Voucher ID", "Who", "How", "Message"],
             history_rows().map(row => [row.time, action_text(row), row.doctype, row.name, row.party, row.company, row.erp_company, row.amount, row.voucher_id, row.user, row.how, row.message])),
     };
-    const after_send = () => Promise.all([current === "history" && load_history(), current === "reconcile" && load_reconcile(), current === "overview" ? load_overview() : check_failures()]);
+    const after_send = () => Promise.all([current === "history" && load_history(), current === "reconcile" && load_reconcile(), current === "document" && route(), current === "overview" ? load_overview() : check_failures()]);
     document.addEventListener("click", async event => {
         const button = event.target.closest("[data-do]");
         if (!button || button.disabled) return;
@@ -542,32 +561,40 @@
     // ---------------------------------------------------------------- Page
     const opened = {}, SHOW = { reconcile: show_reconcile, history: show_history }, LIST = { reconcile: list_reconcile, history: list_history };
     const DASHBOARD = ["overview", "reconcile", "history", "companies"];
+    const extra = { document: show_document }; // pages that are drawn as a whole: name -> function(parts of the address) giving the HTML
     let current = "";
-    const fold = (tab, open) => {
-        const part = $(`[data-fold="${tab}"]`);
-        if (!part) return;
-        part.classList.toggle("open", open);
-        $(`[data-tab="${tab}"]`).setAttribute("aria-expanded", open);
-    };
     const drawer = open => {
         document.body.classList.toggle("side_open", open);
-        if (open) $(".group").focus(); else if ($(".side").contains(document.activeElement) && matchMedia("(max-width: 860px)").matches) $(".menu").focus();
+        if (open) $(".find").focus(); else if ($(".side").contains(document.activeElement) && matchMedia("(max-width: 860px)").matches) $(".menu").focus();
     };
+    const open_group = (button, open) => { button.setAttribute("aria-expanded", open); button.nextElementSibling.classList.toggle("open", open); };
     // The address holds the page and the document type: #history/Customer
     const remember = () => history.replaceState(null, "", "#" + current + (chosen[current] ? "/" + encodeURIComponent(chosen[current].type) : ""));
 
+    const MENU = { document: "history" }; // pages without an entry of their own in the menu
+    const label = item => [...item.childNodes].filter(node => node.nodeType === 3).map(node => node.data).join("").trim(); // without its icon and count
+    function crumbs(...more) { // the way to this page; more = [[text, address], ...]
+        const entry = $(`.side [data-tab="${MENU[current] || current}"]`);
+        const group = entry?.closest(".fold")?.previousElementSibling, way = [...(group ? [[label(group)]] : []), ...(entry ? [[label(entry), entry.getAttribute("href")]] : []), ...more];
+        $(".crumbs").innerHTML = way.map(([text, to], n) => n < way.length - 1 && to ? `<a href="${esc(to)}">${esc(text)}</a>` : `<span${n === way.length - 1 ? ' aria-current="page"' : ""}>${esc(text)}</span>`).join("");
+        document.title = `${way.at(-1)?.[0] || "Setup"} - SyncGenie`;
+    }
     function mark(tab) {
-        glide('.group[aria-current="page"]', () => $$(".group").forEach(button => {
-            if (button.dataset.tab === tab) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
-            fold(button.dataset.tab, button.dataset.tab === tab);
+        current = tab;
+        const own_group = $(`.side [data-tab="${MENU[tab] || tab}"]`)?.closest(".fold")?.previousElementSibling;
+        $$(".side [data-group]").forEach(button => { if (button !== own_group) open_group(button, false); });
+        glide('.side [aria-current="page"]', () => $$(".side [data-tab]").forEach(entry => {
+            const mine = entry.dataset.tab === (MENU[tab] || tab), button = entry.closest(".fold")?.previousElementSibling;
+            if (mine) entry.setAttribute("aria-current", "page"); else entry.removeAttribute("aria-current");
+            if (mine && button) open_group(button, true);
         }));
-        const page = DASHBOARD.includes(tab) ? tab : "setup";
+        const page = DASHBOARD.includes(tab) ? tab : extra[tab] ? "extra" : "setup";
         $$(".page").forEach(part => { part.hidden = part.id !== page; }); // showing it plays the fade again
+        crumbs();
     }
 
     function open_tab(tab) {
         if (tab === current) return;
-        current = tab;
         mark(tab);
         scrollTo(0, 0);
         if (!DASHBOARD.includes(tab)) return;
@@ -578,12 +605,29 @@
         if (tab === "history") load_history();
         if (tab === "reconcile" && companies) load_reconcile();
     }
+    async function open_extra(tab, parts) {
+        const same = current === tab, box = $("#extra"), mine = newest.extra = {};
+        open_tab(tab);
+        if (tab === "document") crumbs([parts[1]]);
+        if (!same) box.innerHTML = bones;
+        let html;
+        try { html = await extra[tab](parts); } catch (error) { html = failed(error); }
+        if (newest.extra !== mine || html == null) return;
+        box.innerHTML = `<div class="show">${html}</div>`;
+        box.dispatchEvent(new CustomEvent("drawn", { detail: tab }));
+    }
 
     // Every address change comes here, also the browser's Back button
+    const MOVED = { documents: "doctypes" }; // addresses of earlier versions
     function route() {
-        const [tab, type] = location.hash.slice(1).split("/"), wanted = decodeURIComponent(type || "");
+        const [first, ...parts] = location.hash.slice(1).split("/").map(part => { try { return decodeURIComponent(part); } catch (error) { return part; } }), wanted = parts[0] || "";
+        const tab = first === "documents" && wanted === "new" ? "customize" : MOVED[first] || first;
         close_panel();
+        drawer(false);
+        open_me(false);
         if (window.TallySetup && !about.ready) return TallySetup.wizard();
+        if (Object.hasOwn(extra, tab) && $(`.side [data-tab="${MENU[tab] || tab}"]`)) { window.TallySetup?.leave(); return open_extra(tab, parts); }
+        newest.extra = null;
         if (window.TallySetup && TallySetup.has(tab)) { open_tab(tab); return TallySetup.open(tab, wanted); }
         window.TallySetup?.leave();
         if (tab === "history" && wanted && wanted !== chosen.history.type) { choose_type("history", wanted); }
@@ -609,27 +653,20 @@
     };
 
     $(".side").addEventListener("click", event => {
-        const group = event.target.closest("[data-tab]"), item = event.target.closest("[data-key]");
-        if (group) {
-            const tab = group.dataset.tab;
-            if (tab === current && $(`[data-fold="${tab}"]`)) fold(tab, group.getAttribute("aria-expanded") !== "true");
-            else { location.hash = tab + (chosen[tab] ? "/" + encodeURIComponent(chosen[tab].type) : ""); if (!$(`[data-fold="${tab}"]`)) drawer(false); }
-        } else if (item) {
-            const tab = item.closest("[data-fold]").dataset.fold;
-            chosen[tab].key = item.dataset.key;
-            open_tab(tab);
-            SHOW[tab]();
-            drawer(false);
-            scrollTo(0, 0);
-        }
+        const group = event.target.closest("[data-group]"), entry = event.target.closest("[data-tab]");
+        if (group) open_group(group, group.getAttribute("aria-expanded") !== "true");
+        if (entry && entry.getAttribute("href") === location.hash) drawer(false);
     });
     $(".menu").addEventListener("click", () => drawer(true));
     $(".shade").addEventListener("click", () => drawer(false));
     addEventListener("keydown", event => { if (event.key === "Escape" && document.body.classList.contains("side_open")) drawer(false); });
 
     $("main").addEventListener("click", event => {
-        const head = event.target.closest(".block_head"), row = event.target.closest(".doc_row"), view = event.target.closest("[data-view]"), type = event.target.closest(".type");
-        if (type) {
+        const head = event.target.closest("button.block_head"), row = event.target.closest(".doc_row"), view = event.target.closest("[data-view]"), type = event.target.closest(".type"), chip = event.target.closest(".pick_chip");
+        if (chip && chosen[current]) {
+            chosen[current].key = chip.dataset.key;
+            SHOW[current]();
+        } else if (type && chosen[current]) {
             if (type.dataset.key === chosen[current].type) return;
             choose_type(current, type.dataset.key);
             remember();
@@ -650,10 +687,10 @@
         }
     });
     $("main").addEventListener("input", event => {
-        if (event.target.closest(".tools") && event.target.type === "search") { chosen[current].search = event.target.value.trim(); if (current !== "history" || history_data?.rows) LIST[current](); }
+        if (chosen[current] && event.target.closest(".tools") && event.target.type === "search") { chosen[current].search = event.target.value.trim(); if (current !== "history" || history_data?.rows) LIST[current](); }
     });
     $("main").addEventListener("change", event => {
-        if (event.target.matches(".tools select")) { chosen.history.company = event.target.value; list_history(); }
+        if (current === "history" && event.target.matches(".tools select")) { chosen.history.company = event.target.value; list_history(); }
     });
     for (const [tab, work] of [["reconcile", load_reconcile], ["history", load_history]]) {
         const form = $(`#${tab} form`), { from_date, to_date } = form.elements;
@@ -664,12 +701,76 @@
     $("#companies .primary").addEventListener("click", load_companies);
 
     $("#site").textContent = SITE;
-    document.title = `SyncGenie – Live Accounting Integration - ${SITE}`;
     $$('[name="from_date"], [name="to_date"]').forEach(box => { box.value = iso(new Date()); }); // every filter starts on today
     filter_text("history");
 
-    // What setup.js uses
-    window.Tally = { $, $$, esc, api, toast, ask, panel, close_panel, pretty_xml, when, day, clock, mark, badge, ARROW, about: () => about, restart: () => start() };
+    // ---------------------------------------------------------------- Profile
+    const me_button = $(".avatar"), me_box = $(".me_box");
+    const open_me = open => { me_box.classList.toggle("open", open); me_button.setAttribute("aria-expanded", open); };
+    function draw_me() {
+        const { name, email, role } = about.user;
+        $(".me").hidden = false;
+        me_button.textContent = name.trim().slice(0, 1).toUpperCase();
+        me_button.setAttribute("aria-label", `${name}. Your menu`);
+        me_box.innerHTML = `<div><strong>${esc(name)}</strong>${email !== name ? `<div class="small">${esc(email)}</div>` : ""}<div class="small">SyncGenie ${esc(role)}</div></div>${about.manager ? '<a href="#settings">Settings</a><a href="#guide">Setup guide</a><a href="#subscription">Subscription</a>' : ""}<a href="#about">About SyncGenie</a>`;
+    }
+    me_button.addEventListener("click", () => open_me(!me_box.classList.contains("open")));
+    document.addEventListener("pointerdown", event => { if (!event.target.closest(".me")) open_me(false); });
+    addEventListener("keydown", event => { if (event.key === "Escape" && me_box.classList.contains("open")) { open_me(false); me_button.focus(); } });
+
+    // ---------------------------------------------------------------- Search: pages, settings, doctypes and documents
+    const places = []; // [title, where, address, words, icon]; setup.js adds its own
+    const PAGE_ICON = '<path d="M5 12h13M13 6l6 6-6 6"/>';
+    function find() {
+        if ($("dialog[open]") || document.body.classList.contains("wizard") || !about.ready) return;
+        const box = Object.assign(document.createElement("dialog"), { className: "palette" });
+        box.setAttribute("aria-label", "Search");
+        box.innerHTML = '<input type="search" placeholder="Search a document, customer, page or setting" aria-label="Search" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="hits"><div class="hits" id="hits" role="listbox"></div>';
+        const input = $("input", box), list = $(".hits", box), entries = $$(".side [data-tab]").map(entry => [label(entry), entry.closest(".fold") ? label(entry.closest(".fold").previousElementSibling) : "", entry.getAttribute("href"), "", PAGE_ICON]);
+        const all = [...entries, ...places.filter(([, , to]) => $(`.side [data-tab="${to.slice(1).split("/")[0]}"]`))];
+        let at = 0, documents = [], busy = false, timer, asked = 0, problem = "";
+        const words = () => input.value.trim().toLowerCase();
+        const pick = n => { const hits = $$(".hit", list); at = hits.length ? (n + hits.length) % hits.length : 0; hits.forEach((hit, i) => { hit.classList.toggle("on", i === at); hit.setAttribute("aria-selected", i === at); }); hits[at]?.scrollIntoView({ block: "nearest" }); if (hits[at]) input.setAttribute("aria-activedescendant", hits[at].id); };
+        function show() {
+            const text = words(), found = (text ? all.filter(([title, where, , more]) => text.split(/\s+/).every(word => `${title} ${where} ${more}`.toLowerCase().includes(word))) : entries).slice(0, text ? 8 : 20);
+            const line = (to, icon, title, side, below, n) => `<a class="hit" id="hit${n}" role="option" href="${esc(to)}"><svg viewBox="0 0 24 24">${icon}</svg><span>${esc(title)}${below ? `<span class="small" style="display:block;margin:0;text-align:left">${esc(below)}</span>` : ""}</span><span class="small">${side}</span></a>`;
+            let n = 0;
+            list.innerHTML = (documents.length ? `<h3>Documents</h3>${documents.map(row => line(`#document/${encodeURIComponent(row.doctype)}/${encodeURIComponent(row.name)}`, type_info(row.doctype)[2], row.name, badge(ACTIONS[row.action]?.[1] || "", ACTIONS[row.action]?.[0] || row.action), [row.doctype, row.party === row.name ? "" : row.party].filter(Boolean).join(", "), n++)).join("")}` : "") +
+                (found.length ? `<h3>Pages and settings</h3>${found.map(([title, where, to, , icon]) => line(to, icon, title, esc(where), "", n++)).join("")}` : "") +
+                (busy ? '<div class="alert_none">Searching documents...</div>' : problem ? `<div class="alert_none text_problem">${esc(problem)}</div>` : !n ? '<div class="alert_none">Nothing found. Documents appear here once SyncGenie has worked on them.</div>' : "");
+            pick(0);
+        }
+        input.addEventListener("input", () => {
+            const mine = ++asked, text = input.value.trim();
+            clearTimeout(timer);
+            documents = []; problem = ""; busy = text.length > 1;
+            show();
+            if (busy) timer = setTimeout(async () => {
+                let rows = [], wrong = "";
+                try { rows = (await call("search", { search: text })).rows; } catch (error) { wrong = error.message; }
+                if (mine !== asked) return;
+                documents = rows; problem = wrong; busy = false;
+                show();
+            }, 220);
+        });
+        input.addEventListener("keydown", event => {
+            if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); pick(at + (event.key === "ArrowDown" ? 1 : -1)); }
+            if (event.key === "Enter") { event.preventDefault(); $$(".hit", list)[at]?.click(); }
+        });
+        list.addEventListener("pointermove", event => { const hit = event.target.closest(".hit"), n = $$(".hit", list).indexOf(hit); if (hit && n !== at) pick(n); });
+        box.addEventListener("click", event => { if (event.target === box || event.target.closest(".hit")) box.close(); });
+        box.addEventListener("close", () => { asked++; clearTimeout(timer); box.remove(); });
+        document.body.append(box);
+        box.showModal();
+        show();
+    }
+    DO.find = find;
+    addEventListener("keydown", event => { if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") { event.preventDefault(); find(); } });
+
+    // What the other files use
+    window.Tally = { $, $$, esc, api, server, toast, ask, panel, close_panel, pretty_xml, when, day, clock, iso, money, many, mark, badge, ARROW, block, stats, table, notice, link, bones, failed, save_csv, crumbs, extra, places, DO, route: () => route(),
+        address: type => type_info(type)[1], icon: type => type_info(type)[2], about: () => about, companies: () => companies, restart: () => start() };
+    window.TallySetup?.places();
 
     async function start() {
         document.body.classList.remove("wizard");
@@ -680,6 +781,7 @@
             put("overview", failed(error));
             return;
         }
+        draw_me();
         if (!about.ready) {
             if (window.TallySetup) return route();
             mark("overview");
@@ -704,5 +806,6 @@
         else if (opened.reconcile) load_reconcile();
     }
     addEventListener("hashchange", event => { if (!window.TallySetup || TallySetup.may_leave(event)) route(); });
-    start();
+    // The files after this one add their pages first
+    if (document.readyState === "loading") addEventListener("DOMContentLoaded", () => start()); else start();
 })();

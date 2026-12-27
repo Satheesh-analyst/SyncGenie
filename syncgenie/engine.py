@@ -460,7 +460,7 @@ def make_ready(needed, reader, mapping, company, target, chain):
             if any(frappe.get_cached_value("Account", a, "account_type") == "Stock Received But Not Billed" for a in accounts):
                 todo += " ERPNext books bought stock items on this account; in Tally it is usually your purchase ledger."
         if suppliers:
-            todo = f"Supplier '{suppliers[0]}' is not in Tally: switch on Suppliers under Documents in SyncGenie, or create this ledger in Tally."
+            todo = f"Supplier '{suppliers[0]}' is not in Tally: switch on Suppliers under Doctypes in SyncGenie, or create this ledger in Tally."
         raise TallyError(f"Missing in Tally company '{target}': {', '.join(missing)}. {todo}")
     return customers
 

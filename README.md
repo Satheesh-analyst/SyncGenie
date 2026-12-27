@@ -17,7 +17,10 @@ Tally is a trademark of Tally Solutions Pvt. Ltd. This app is not made or endors
 | Delete a synced invoice | ERPNext asks: cancel or delete the voucher | Before the delete |
 
 - The **Sync** button, its popup and the status beside it (Synced, Waiting, Not synced) are part of the app. No Client Script is needed.
-- The app has one icon on the desk, **SyncGenie**. Everything else is inside: overview, reconciliation, activity, company status, documents, companies, ledgers, settings, system check and setup guide.
+- The app has one icon on the desk, **SyncGenie**. Everything else is inside, each on its own page: overview, document and bank reconciliation, activity, doctypes, customize, setup, subscription, billing and about.
+- **Search** (Ctrl K) finds documents, pages and settings.
+- **Bank reconciliation** compares a bank account in ERPNext with its ledger in Tally, and matches the lines of a bank statement (Excel or CSV) with both. It only reads, and the statement is not kept.
+- **Subscription and billing** show the plans and the payments you note down yourself. No feature is locked by a plan, and no payment is taken. The plans are in `syncgenie/billing.py`.
 - Everything is set on screen: the Tally address, companies, ledger names, what is sent, and drag-and-drop mapping for other documents.
 
 Purchases, payments, journals, stock, orders and your own DocTypes are **Beta**: tested against a simulated Tally only, and off until you switch them on. Try each on a sample company first.
@@ -44,7 +47,7 @@ Or from the archive:
 ```bash
 cd ~/frappe-bench
 mkdir -p apps/syncgenie
-tar -xzf ~/syncgenie-2.3.0.tar.gz -C apps/syncgenie --strip-components=1
+tar -xzf ~/syncgenie-3.0.0.tar.gz -C apps/syncgenie --strip-components=1
 ./env/bin/pip install -e apps/syncgenie
 grep -qx syncgenie sites/apps.txt || printf '\nsyncgenie\n' >> sites/apps.txt
 bench build --app syncgenie
@@ -112,8 +115,8 @@ Company permissions of a user also apply here. Sending an invoice needs Submit p
 - Drafts are never sent. An invoice is sent once, and that is stored permanently.
 - An invoice never creates a customer. If the customer is not in Tally, the user is told to save the customer first. A missing item is created.
 - A customer's ledger has the customer name, and the customer ID as alias. When that name is taken by another ledger, a new ledger gets the ID as its name.
-- A new item goes to the company of the item, or to every company ticked under Documents.
-- A credit note's popup starts with the figures its sales invoice holds in Tally now. If Tally cannot be read, with the figures that were sent, and the popup says so. This can be switched off under Documents.
+- A new item goes to the company of the item, or to every company ticked under Doctypes > Items.
+- A credit note's popup starts with the figures its sales invoice holds in Tally now. If Tally cannot be read, with the figures that were sent, and the popup says so. This can be switched off under Doctypes > Sales invoices.
 - Tally gets one document at a time. With many users at once, the others wait their turn.
 - If Tally is off or busy, its company is closed, or a ledger is missing, the invoice stays in a queue and goes by itself within 10 minutes of this being solved.
 - If Tally's reply is lost, the app looks in Tally for the voucher before it sends again.

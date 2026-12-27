@@ -1,4 +1,4 @@
-// "Sync" button and its status on every form whose DocType goes to Tally through a mapping (Documents > More documents).
+// "Sync" button and its status on every form whose DocType goes to Tally through a mapping (Doctypes).
 // Sales invoices and credit notes have their own popup: sales_invoice.js.
 (() => {
 	const API = "syncgenie.api.";

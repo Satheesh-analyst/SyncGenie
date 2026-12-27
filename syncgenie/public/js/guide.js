@@ -49,10 +49,10 @@
         { text: "Did Windows ask earlier whether TallyPrime may use the network? That made a wider rule. Open **Windows Defender Firewall > Advanced settings > Inbound Rules** and switch off the rules named TallyPrime, so that only the new one counts." }] },
     { key: "address", title: "Enter the address", who: "In SyncGenie", form: true,
       steps: [{ text: "Type the address of the Tally computer. SyncGenie then checks every step on the way and tells you where it stops." }] },
-    { key: "companies", title: "Link companies and choose documents", who: "In SyncGenie",
+    { key: "companies", title: "Link companies and choose doctypes", who: "In SyncGenie",
       steps: [
         { text: "Under **Link companies**, choose the Tally company for each ERPNext company. A company without a link sends nothing." },
-        { text: "Under **Documents**, switch on what goes to Tally. With several companies, you can also tick the ones that get every new item." },
+        { text: "Under **Doctypes**, switch on what goes to Tally. With several companies, open **Items** there to choose the ones that get every new item." },
         { text: "Under **Ledgers**, press **Check in Tally**. Create the ledgers that are missing in Tally, or type the name Tally uses." },
         { text: "Send one small invoice to a test company first, and compare it in Tally." }] },
     { key: "install", title: "On the ERPNext server, if the System check asks for it", who: "On the ERPNext server, in the bench folder. Replace <site> with the name of your site.",

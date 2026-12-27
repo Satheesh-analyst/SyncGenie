@@ -55,6 +55,21 @@ class Tally:
                 for line in x.findall("ALLINVENTORYENTRIES.LIST"): more = ET.SubElement(x, "ALLLEDGERENTRIES.LIST"); ET.SubElement(more, "LEDGERNAME").text = "Sales"; ET.SubElement(more, "AMOUNT").text = line.findtext("AMOUNT")
                 return ET.tostring(x, "unicode")
             return INFO + "".join(stored(v) for v in b["vouchers"].values() if v["id"] == i and start <= v["el"].findtext("DATE") <= end) + "</COLLECTION></DATA></BODY></ENVELOPE>"
+        if "<ID>TSBankBalance</ID>" in body:  # opening + movements; a debit is negative, as in Tally
+            def total(k): return b.setdefault("opening", {}).get(k, 0) + sum(float(l.findtext("AMOUNT") or 0) for v in b["vouchers"].values() if not v.get("cancelled") for l in v["el"].findall("ALLLEDGERENTRIES.LIST") + v["el"].findall("LEDGERENTRIES.LIST") if (l.findtext("LEDGERNAME") or "").lower() == k)
+            return INFO + "".join(f'<LEDGER NAME="{html.escape(self.names.get(k, k.title()))}"><CLOSINGBALANCE TYPE="Amount">{total(k):.2f}</CLOSINGBALANCE></LEDGER>' for k in b["Ledger"]) + "</COLLECTION></DATA></BODY></ENVELOPE>"
+        if "<ID>TSBankVouchers</ID>" in body:
+            start, end = (re.search(rf'<{t} TYPE="Date">(\d+)<', body).group(1) for t in ("SVFROMDATE", "SVTODATE")); out = ""
+            for v in b["vouchers"].values():
+                if not start <= v["el"].findtext("DATE") <= end: continue
+                x = copy.deepcopy(v["el"]); lines = x.findall("LEDGERENTRIES.LIST") + x.findall("ALLLEDGERENTRIES.LIST")
+                for l in list(lines): x.remove(l)
+                for tag in ("LEDGERENTRIES.LIST", "ALLLEDGERENTRIES.LIST"):  # real Tally gives every line under both names
+                    for l in lines: c = copy.deepcopy(l); c.tag = tag; x.append(c)
+                for tag in ("MASTERID", "ISCANCELLED"): [x.remove(e) for e in x.findall(tag)]
+                ET.SubElement(x, "MASTERID", TYPE="Number").text = " " + v["id"]; ET.SubElement(x, "ISCANCELLED", TYPE="Logical").text = "Yes" if v.get("cancelled") else "No"
+                out += ET.tostring(x, "unicode")
+            return INFO + out + "</COLLECTION></DATA></BODY></ENVELOPE>"
         if "TCConnectorList" in body:
             t = re.search(r"<TYPE>(\w+)</TYPE>", body.split("TDLMESSAGE")[1]).group(1)
             return rows(t.upper(), [self.names.get(n, n.title()) for n in b[t]])
@@ -211,6 +226,8 @@ for dt, fields in {"Error Log": ("method", "error"), "Client Script": ("dt", "en
 SCHEMA["Role"] = {"module": "Core", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": [["role_name", "Data", "", ""], ["desk_access", "Check", "", ""]]}
 SCHEMA["GST HSN Code"] = {"module": "GST India", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": []}
 SCHEMA.setdefault("Bank Account", {"module": "Accounts", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": [[f, "Data", "", f] for f in ("account_name", "bank", "party_type", "party", "branch_code", "bank_account_no", "iban", "disabled", "is_default")]})
+SCHEMA.setdefault("User", {"module": "Core", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": [["full_name", "Data", "", ""]]})["fields"].append(["email", "Data", "", ""])
+SCHEMA["GL Entry"] = {"module": "Accounts", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": [["voucher_type", "Data", "", ""], ["voucher_no", "Data", "", ""], ["account", "Link", "Account", ""], ["company", "Link", "Company", ""], ["posting_date", "Date", "", ""], ["debit", "Currency", "", ""], ["credit", "Currency", "", ""], ["against", "Data", "", ""], ["is_cancelled", "Check", "", ""]]}
 SCHEMA["DocType"] = {"module": "Core", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": [["module", "Data", "", ""], ["istable", "Check", "", ""], ["issingle", "Check", "", ""], ["is_submittable", "Check", "", ""], ["custom", "Check", "", ""]]}
 # a DocType somebody made themselves
 SCHEMA["Site Expense"] = {"module": "Custom", "custom": 1, "istable": 0, "issingle": 0, "is_submittable": 1, "fields": [["company", "Link", "Company", "Company"], ["expense_date", "Date", "", "Date"],
@@ -324,7 +341,7 @@ def get_attr(path):
 
 
 def like(v, p): return fnmatch.fnmatch(str(v or "").lower(), p.lower().replace("[", "[[]").replace("%", "*"))
-OPS = {"=": lambda a, b: (a or 0) == (b or 0) if isinstance(b, int) else a == b, "!=": lambda a, b: (a or "") != b, "in": lambda a, b: a in b, "like": like,
+OPS = {">=": lambda a, b: a is not None and str(a) >= str(b), "=": lambda a, b: (a or 0) == (b or 0) if isinstance(b, int) else a == b, "!=": lambda a, b: (a or "") != b, "in": lambda a, b: a in b, "like": like,
        "<": lambda a, b: a is not None and str(a) < str(b) if isinstance(b, str) else (a or 0) < b,
        "between": lambda a, b: a is not None and str(b[0]) <= str(a) <= str(b[1])}
 
@@ -436,11 +453,15 @@ def erase(dt, name):
         DB.clear(); DB.update(keep)
         raise
 def delete_doc(dt, name, **k): Document({**DB[dt][name], "doctype": dt}).controller("on_trash"); DB[dt].pop(name)
+def bank_sum(query, values):  # the one query of tally/bank.py
+    company, account, end = values
+    rows = [r for r in DB.get("GL Entry", {}).values() if r["company"] == company and r["account"] == account and not r["is_cancelled"] and str(r["posting_date"]) <= end]
+    return [[sum(r["debit"] - r["credit"] for r in rows) if rows else None]]
 import traceback
 frappe.__dict__.update(utils=utils, _=lambda s: s, throw=throw, whitelist=whitelist, only_for=only_for, get_roles=lambda *a: ROLES.get(frappe.session.user, ["Sales User"]),
     conf=AttrDict(), get_installed_apps=lambda: ["frappe", "erpnext", "syncgenie", *OLD_APPS], local=AttrDict(site="demo.localhost", flags=AttrDict()), flags=AttrDict(), session=AttrDict(user="Administrator"), cache=Cache(), log_error=log_error, get_traceback=traceback.format_exc,
     get_meta=get_meta, get_all=get_all, get_list=get_list, has_permission=has_permission, msgprint=lambda m, **k: MESSAGES.append((m, k)), clear_cache=lambda **k: None, get_doc=get_doc, get_cached_doc=get_doc, get_cached_value=get_value, delete_doc=delete_doc, parse_json=lambda v: json.loads(v) if isinstance(v, str) else v,
-    db=types.SimpleNamespace(get_value=get_value, set_value=set_value, exists=exists, commit=lambda: None, rollback=lambda: None, count=lambda dt, filters=None: len(get_all(dt, filters)), delete=db_delete),
+    db=types.SimpleNamespace(sql=bank_sum, get_value=get_value, set_value=set_value, exists=exists, commit=lambda: None, rollback=lambda: None, count=lambda dt, filters=None: len(get_all(dt, filters)), delete=db_delete),
     defaults=types.SimpleNamespace(get_user_default=lambda k, user=None: None, get_global_default=lambda k: "Nova Windows Private Limited"),
     enqueue=enqueue, publish_realtime=lambda *a, **k: POPUPS.append((a, k)), ValidationError=ValidationError, PermissionError=PermissionError_, Redirect=Redirect)
 sys.modules["frappe"], sys.modules["frappe.utils"] = frappe, utils
@@ -521,6 +542,7 @@ class Web(BaseHTTPRequestHandler):
         if path in ("/syncgenie", "/tally"):  # /tally?as=accounts@example.com shows the page as that user
             frappe.session.user = dict(urllib.parse.parse_qsl(query)).get("as", "Administrator")
             page, manager = open(f"{ROOT}/syncgenie/www/syncgenie.html", encoding="utf-8").read(), "System Manager" in frappe.get_roles()
+            page = re.sub(r"{% if not manager %}(.*?){% endif %}", (lambda m: m.group(1)) if not manager else "", page, flags=re.S)
             page = re.sub(r"{% if manager %}(.*?){% endif %}", (lambda m: m.group(1)) if manager else "", page, flags=re.S)
             return self.send(200, page.replace("{{ version }}", "dev").replace("{{ csrf_token }}", "demo").replace("{{ site }}", "demo.localhost"), "text/html")
         if path == "/api/method/syncgenie.tally.dashboard.get_data":
@@ -531,7 +553,8 @@ class Web(BaseHTTPRequestHandler):
         self.send(404, "Not here in the demo", "text/plain")
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
-        self.answer(getattr(importlib.import_module("syncgenie.api"), self.path.rsplit(".", 1)[-1], None), body, self.headers.get("X-Frappe-CSRF-Token") == "demo")
+        module, name = self.path.removeprefix("/api/method/").rsplit(".", 1)
+        self.answer(getattr(importlib.import_module(module if module in ("syncgenie.api", "syncgenie.billing", "syncgenie.tally.bank") else "syncgenie.api"), name, None), body, self.headers.get("X-Frappe-CSRF-Token") == "demo")
     def answer(self, fn, body, token=True):
         try:
             if not token or not getattr(fn, "whitelisted", None): raise PermissionError_("Not permitted")
@@ -548,7 +571,7 @@ def demo():
     LIVE = False
     api, tally = importlib.import_module("syncgenie.api"), importlib.import_module("syncgenie.tally.live_sync")
     T1, T2 = TALLY.open
-    api.save_settings({"timeout": 2}, companies=[{"company": CO, "tally_company": "NOVA WINDOWS PVT LTD", "enabled": 1}, {"company": "Testing Company", "tally_company": "Testing Company", "enabled": 1}]); api.quick_setup()
+    api.save_settings({"timeout": 2, "tally_place": "Another place"}, companies=[{"company": CO, "tally_company": "NOVA WINDOWS PVT LTD", "enabled": 1}, {"company": "Testing Company", "tally_company": "Testing Company", "enabled": 1}]); api.quick_setup()
     DB["User"] = {u: {"name": u, "full_name": n} for u, n in (("Administrator", "Administrator"), ("meena@example.com", "Meena R"), ("arun@example.com", "Arun K"), ("accounts@example.com", "Priya S"))}
     ROLES.update({"meena@example.com": ["Accounts User"], "arun@example.com": ["Accounts Manager"]})
     api.save_settings({"customer_companies": "The company of the customer's Lead"})
@@ -580,7 +603,30 @@ def demo():
     for t in ("purchase_invoice",): m = get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == t)); m.enabled = 1; m.save()
     new("Item", name="DOOR-01", item_name="Sample Door", item_group="Sliding", stock_uom="Nos", is_stock_item=1).store()
     for n, q in (("PINV-26-00004", 3), ("PINV-26-00005", 1)): invoice(n, dt="Purchase Invoice", party="Glass House", lines=(("DOOR-01", q, 122, "Nos"),)); DB["Purchase Invoice"][n].update(posting_date=today, supplier_name="Glass House"); n == "PINV-26-00004" and flush(); QUEUE.clear()
+    # the bank: payments that went to Tally, one with another amount there, one missing, one made by hand; and the same on a statement
+    for k in ("receipt", "payment"): m = get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == k)); m.enabled = 1; m.save()
+    for n, kind, party, amount, ref in ((1, "Receive", "Lakshmi Constructions", 12800, "UTR5500112233"), (2, "Receive", "Anand Interiors", 16800, "CHQ000451"), (3, "Pay", "Glass House", 4320, "UTR5500112299"), (4, "Receive", "ARJUN M", 5000, "UTR5500112401")):
+        bank_entry(f"PAY-26-{n:05}", kind, party, amount, ref, today, send=n != 4)
+    for l in next(v for k, v in TALLY.books[T1]["vouchers"].items() if k.endswith("PAY-26-00002"))["el"].findall("ALLLEDGERENTRIES.LIST"): l.find("AMOUNT").text = l.findtext("AMOUNT").replace("16800", "16000")
+    by_hand(TALLY.books[T1], "77001", "Payment", "12", today.replace("-", ""), {"HDFC Bank": 236, "Bank Charges": -236})
     LIVE = True
+
+
+def by_hand(b, i, kind, number, date, lines):
+    """A voucher typed in Tally itself: {ledger: amount}, a debit is negative."""
+    el = ET.fromstring(f"<VOUCHER><DATE>{date}</DATE><VOUCHERTYPENAME>{kind}</VOUCHERTYPENAME><VOUCHERNUMBER>{number}</VOUCHERNUMBER><PARTYLEDGERNAME>{list(lines)[-1]}</PARTYLEDGERNAME></VOUCHER>")
+    for k, v in lines.items(): line = ET.SubElement(el, "ALLLEDGERENTRIES.LIST"); ET.SubElement(line, "LEDGERNAME").text = k; ET.SubElement(line, "AMOUNT").text = f"{v:.2f}"
+    b["vouchers"][f"hand-{i}"] = {"id": i, "el": el}
+
+
+def bank_entry(name, kind, party, amount, ref, date, send=True):
+    """A payment entry with its general ledger lines, as ERPNext writes them."""
+    came, mine = kind == "Receive", f"HDFC Bank - {AB}"
+    d = new("Payment Entry", name=name, company=CO, posting_date=date, payment_type=kind, party_type="Customer" if came else "Supplier", party=party, paid_from=f"Debtors - {AB}" if came else mine, paid_to=mine if came else f"Creditors - {AB}",
+            paid_amount=amount, received_amount=amount, base_paid_amount=amount, base_received_amount=amount, base_total_allocated_amount=0, unallocated_amount=amount, source_exchange_rate=1, target_exchange_rate=1, references=[], deductions=[], reference_no=ref, reference_date=date)
+    for account, debit in ((mine, came), (f"Debtors - {AB}", not came)): new("GL Entry", name=f"GL-{name}-{account[:4]}", voucher_type="Payment Entry", voucher_no=name, account=account, company=CO, posting_date=date, debit=amount if debit else 0, credit=0 if debit else amount, against=party if account == mine else mine, is_cancelled=0).store()
+    if send: d.insert().submit(); flush()
+    else: d.store(); DB["Payment Entry"][name]["docstatus"] = 1
 
 
 if __name__ == "__main__":

@@ -246,7 +246,7 @@
             try {
                 sent = (await frappe.call({ method: METHOD + "return_values", args: { credit_note: doc.name }, silent: true, freeze: true, freeze_message: __("Reading the invoice from Tally...") })).message;
             } catch (error) { /* told in the popup */ }
-            sent = sent?.off ? null : sent?.invoice ? sent : { found: false }; // off: the switch under Documents
+            sent = sent?.off ? null : sent?.invoice ? sent : { found: false }; // off: the switch under Doctypes
         }
         const exact_totals = sent?.found ? use_sent_values(rows, sent) : null;
         const money = paise => new Intl.NumberFormat("en-IN", { style: "currency", currency: doc.currency || "INR" }).format(paise / 100);

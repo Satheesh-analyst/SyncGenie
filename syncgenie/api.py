@@ -50,8 +50,13 @@ def start():
     """What the page needs before its first screen."""
     frappe.only_for(DASHBOARD_ROLES)
     s, linked = settings.get(), settings.linked_companies()
-    return {"manager": is_manager(), "may_resend": bool({*ROLES, "Accounts Manager"} & set(frappe.get_roles())), "live": cint(s.enabled), "ready": bool(s.tally_url and linked), "version": __version__,
+    return {"manager": is_manager(), "may_resend": bool({*ROLES, "Accounts Manager"} & set(frappe.get_roles())), "live": cint(s.enabled), "ready": bool(s.tally_url and linked), "version": __version__, "user": _me(),
             "companies": [c for c in frappe.get_list("Company", pluck="name", order_by="name asc", limit_page_length=0) if c in linked]}
+
+
+def _me():
+    user = frappe.db.get_value("User", frappe.session.user, ["full_name", "email"], as_dict=True) or {}
+    return {"name": user.get("full_name") or frappe.session.user, "email": user.get("email") or frappe.session.user, "role": "Manager" if is_manager() else "User"}
 
 
 @frappe.whitelist()
@@ -176,7 +181,7 @@ def save_settings(values=None, companies=None, ledger_map=None):
         s.set("ledger_map", [{"account": a, "tally_ledger": l.strip()} for a, l in current.items() if (l or "").strip()])
     linked = [c for c in s.get("companies") or [] if cint(c.enabled)]
     if cint(s.items_everywhere) and linked and not any(cint(c.new_items) for c in linked):
-        frappe.throw(_("New items go to several companies: tick at least one linked company under Documents, or switch that off."))
+        frappe.throw(_("New items go to several companies: tick at least one linked company under Doctypes > Items, or switch that off."))
     if cint(s.enabled):
         if install.earlier_app():
             frappe.throw(_("The earlier app tally_sync is still installed on this site, so every document would go to Tally twice. Uninstall it first, then switch live sync on."))
@@ -226,13 +231,15 @@ def test_connection():
 
 
 @frappe.whitelist(methods=["POST"])
-def quick_setup():
-    """One click: add every ready-made mapping this site can use, switched off."""
+def quick_setup(template=None):
+    """Add one ready-made mapping, or with no name every one this site can use. They are added switched off."""
     only_managers()
+    if template and template not in TEMPLATES:
+        frappe.throw(_("There is no such ready-made doctype."))
     have = set(frappe.get_all("SyncGenie Mapping", pluck="template"))
     made = []
     for key, t in TEMPLATES.items():
-        if key in have or not frappe.db.exists("DocType", t["document_type"]):
+        if template and key != template or key in have or not frappe.db.exists("DocType", t["document_type"]):
             continue
         frappe.get_doc({"doctype": "SyncGenie Mapping", **from_template(key)}).insert()
         made.append(t["title"])

@@ -15,7 +15,7 @@ from syncgenie.tally import live_sync as tally
 from syncgenie.tally.live_sync import TallyError
 
 TAILSCALE = ipaddress.ip_network("100.64.0.0/10")
-DOCTYPES = ("SyncGenie Settings", "SyncGenie Company Link", "SyncGenie Ledger Map", "SyncGenie Mapping", "SyncGenie Mapping Field", "SyncGenie Log", "SyncGenie Activity", "SyncGenie Memory")
+DOCTYPES = ("SyncGenie Settings", "SyncGenie Company Link", "SyncGenie Ledger Map", "SyncGenie Mapping", "SyncGenie Mapping Field", "SyncGenie Log", "SyncGenie Activity", "SyncGenie Memory", "SyncGenie Payment")
 
 
 def line(title, state, message, guide=""):
@@ -168,7 +168,7 @@ def _retry():
 
 def _popup():
     if not cint(settings.get().sync_invoices):
-        return "warn", "Sales invoices are switched off under Documents, so the button is not shown.", ""
+        return "warn", "Sales invoices are switched off under Doctypes, so the button is not shown.", ""
     old = [s.name for s in frappe.get_all("Client Script", filters={"dt": "Sales Invoice", "enabled": 1}, fields=["name", "script"]) if "push_configured_invoice" in (s.script or "")]
     if old:
         return "bad", f"The old Sync script is still on, so two buttons are shown. Switch off this Client Script: {', '.join(old)}", ""

@@ -33,18 +33,23 @@ def _page_dates(from_date, to_date, max_days):
 
 
 @frappe.whitelist()
-def get_data(action, company=None, from_date=None, to_date=None, show="", search="", document_type=""):
-    """The one API of the dashboard. action = companies | reconcile | history | attention.
+def get_data(action, company=None, from_date=None, to_date=None, show="", search="", document_type="", name=""):
+    """The one API of the dashboard. action = companies | reconcile | history | attention | document | search.
 
     companies: no other values.  reconcile: company, from_date, to_date.
     history: from_date, to_date, and if wanted show (created, altered, cancelled, deleted, failed, waiting, note),
     search and document_type.  attention: no other values.
+    document: document_type and name, its whole story.  search: search.
     """
     frappe.only_for(PAGE_ROLES)
     if action == "companies":
         return _page_companies()
     if action == "attention":
         return _page_attention()
+    if action == "document":
+        return _page_document(document_type, name)
+    if action == "search":
+        return _page_search(search)
     if action not in ("reconcile", "history"):
         frappe.throw("Unknown action. Use companies, reconcile, history or attention.")
     if not from_date or not to_date:
@@ -393,12 +398,42 @@ def _page_history(from_date, to_date, show="", search="", document_type=""):
         for r in frappe.get_all(ACTIVITY, filters={"name": ["in", wanted[i:i + 200]]}, limit_page_length=0,
                                 fields=["name", "time", "action", "document_type", "document", "party", "how", "user", "company", "tally_company", "amount", "voucher_id", "message"]):
             found[r.name] = r
-    rows = [found[n] for n in wanted if n in found]
+    rows = _story([found[n] for n in wanted if n in found], credit)
+    return {"counts": counts, "types": types, "rows": rows, "total": total, "kept_days": cint(settings.get().keep_history_days) or None}
+
+
+def _story(rows, credit=()):
     people = _full_names(r.user for r in rows)
-    rows = [{"action": r.action, "doctype": "Credit Note" if r.document_type == "Sales Invoice" and r.document in credit else r.document_type, "name": r.document,
+    return [{"action": r.action, "doctype": "Credit Note" if r.document_type == "Sales Invoice" and r.document in credit else r.document_type, "name": r.document,
              "company": r.tally_company or "", "how": r.how or "", "log": r.name, "time": str(r.time)[:19], "user": people.get(r.user, r.user or ""), "party": r.party or "",
              "amount": r.amount or None, "message": r.message or "", "voucher_id": r.voucher_id or "", "erp_company": r.company or ""} for r in rows]
-    return {"counts": counts, "types": types, "rows": rows, "total": total, "kept_days": cint(settings.get().keep_history_days) or None}
+
+
+STORY = ["name", "time", "action", "document_type", "document", "party", "how", "user", "company", "tally_company", "amount", "voucher_id", "message"]
+
+
+def _page_document(document_type, name):
+    """Everything that ever happened to one document, newest first."""
+    mine = _my_companies()
+    kinds = ["Sales Invoice", "Credit Note"] if document_type in ("Sales Invoice", "Credit Note") else [document_type]
+    rows = frappe.get_all(ACTIVITY, filters={"document": name, "document_type": ["in", kinds]}, fields=STORY, order_by="time desc, creation desc", limit_page_length=0)
+    if mine is not None:
+        rows = [r for r in rows if r.company in mine or r.user == frappe.session.user]
+    task = next((r for r in _page_attention()["rows"] if r["name"] == name and r["doctype"] in kinds), None)
+    return {"rows": _story(rows, {name} if document_type == "Credit Note" else ()), "task": task}
+
+
+def _page_search(text):
+    """Documents the sync knows, by number or party. The newest 12."""
+    text = " ".join((text or "").split())
+    if len(text) < 2:
+        return {"rows": []}
+    mine, found, like = _my_companies(), {}, f"%{text.replace('%', '').replace('_', chr(92) + '_')}%"
+    for field in ("document", "party"):
+        for r in frappe.get_all(ACTIVITY, filters={field: ["like", like]}, fields=["document_type", "document", "party", "company", "action", "time", "user"], order_by="time desc", limit_page_length=200):
+            if (mine is None or r.company in mine or r.user == frappe.session.user) and (r.document_type, r.document) not in found:
+                found[r.document_type, r.document] = {"doctype": r.document_type, "name": r.document, "party": r.party or "", "action": r.action, "time": str(r.time)[:19]}
+    return {"rows": sorted(found.values(), key=lambda r: r["time"], reverse=True)[:12]}
 
 
 NEEDS_A_PERSON = ("Missing in Tally", "Customer '", "Voucher type", "More than one open")

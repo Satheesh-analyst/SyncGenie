@@ -369,6 +369,83 @@ kept = {k: v for k, v in DB["SyncGenie Settings"]["SyncGenie Settings"].items()}
 frappe.db.get_singles_dict, frappe.db.set_single_value = lambda dt: stored, lambda dt, k, v: stored.update({k: v})
 install.new_switches(); ok("upgrade: credit note switch on", stored["return_from_tally"] == 1); stored["return_from_tally"] = "0"; install.new_switches(); ok("switched off stays off", stored["return_from_tally"] == "0")
 
+# --- 3.0: bank reconciliation
+import base64, io
+from syncgenie import billing
+from syncgenie.tally import bank
+TODAY = sim.utils.today(); HDFC = f"HDFC Bank - {AB}"; frappe.session.user = "Administrator"
+for k in ("receipt", "payment"): m = frappe.get_doc("SyncGenie Mapping", MAP[k]); m.enabled = 1; m.save()
+B = TALLY.books[T1]
+sim.bank_entry("BANK-1", "Receive", "Kavi & Sons", 1500.5, "UTR900100200", TODAY); sim.bank_entry("BANK-2", "Receive", "Kavi & Sons", 700, "CHQ777001", TODAY); sim.bank_entry("BANK-3", "Pay", "Glass House", 250, "UTR900100300", TODAY)
+sim.bank_entry("BANK-4", "Receive", "ARJUN M", 90, "UTR900100400", TODAY, send=False); sim.bank_entry("BANK-5", "Receive", "ARJUN M", 333, "", TODAY, send=False)
+for l in V("BANK-2")["el"].findall("ALLLEDGERENTRIES.LIST"): l.find("AMOUNT").text = l.findtext("AMOUNT").replace("700", "650")
+sim.by_hand(B, "88001", "Payment", "HAND-1", TODAY.replace("-", ""), {"HDFC Bank": 59, "Bank Charges": -59}); sim.by_hand(B, "88002", "Receipt", "HAND-2", TODAY.replace("-", ""), {"HDFC Bank": -333, "Cash": 333})
+def books(): return bank.books(CO, HDFC, TODAY, TODAY)
+r = books(); by = {(x["erp"] or {}).get("name") or x["tally"]["number"]: x for x in r["rows"]}
+ok("bank: read", r["ok"] and r["ledger"].lower() == "hdfc bank", r)
+for n, want in (("BANK-1", "Match"), ("BANK-2", "Amount differs"), ("BANK-3", "Match"), ("BANK-4", "Missing in Tally"), ("BANK-5", "Same amount, other number"), ("HAND-1", "Only in Tally")): ok(f"bank: {n} {want}", by.get(n, {}).get("status") == want, by.get(n))
+ok("bank: money in is positive, out negative, on both sides", by["BANK-1"]["erp"]["amount"] == by["BANK-1"]["tally"]["amount"] == 1500.5 and by["BANK-3"]["erp"]["amount"] == by["BANK-3"]["tally"]["amount"] == -250, by["BANK-3"])
+ok("bank: every line once", len(r["rows"]) == 6, [x["status"] for x in r["rows"]])
+ok("bank: problems first", [x["level"] for x in r["rows"]] == sorted((x["level"] for x in r["rows"]), key=["problem", "info", "ok"].index))
+ok("bank: balance in ERPNext", r["erp_balance"] == round(1500.5 + 700 - 250 + 90 + 333, 2), r["erp_balance"]); ok("bank: balance in Tally is there", isinstance(r["tally_balance"], float), r["tally_balance"])
+before = r["tally_balance"]; V("BANK-1")["cancelled"] = True; r = books(); ok("bank: a cancelled voucher does not count", next(x for x in r["rows"] if (x["erp"] or {}).get("name") == "BANK-1")["status"] == "Missing in Tally"); V("BANK-1").pop("cancelled")
+TALLY.open.remove(T1); r = books(); TALLY.open.insert(0, T1); ok("bank: company closed is said", not r["ok"] and r["error"], r)
+api.save_settings({}, ledger_map={HDFC: "No Such Ledger"}); r = books(); ok("bank: a missing ledger is said", not r["ok"] and "No Such Ledger" in r["error"] and "Ledgers" in r["error"], r); api.save_settings({}, ledger_map={HDFC: "HDFC Bank"})
+ok("bank: accounts", {"account": HDFC, "ledger": "HDFC Bank", "type": "Bank"} in bank.accounts(CO), bank.accounts(CO))
+fails("bank: account of another company", lambda: bank.books("Testing Company", HDFC, TODAY, TODAY), "does not belong")
+fails("bank: too many days", lambda: bank.books(CO, HDFC, "2026-01-01", "2026-12-31"), "92")
+n = len(DB["SyncGenie Activity"]); books(); ok("bank: only reads", len(DB["SyncGenie Activity"]) == n and not any("Import" in x.split("</HEADER>")[0] for x in TALLY.requests[-4:]))
+
+b64 = lambda text: base64.b64encode(text.encode() if isinstance(text, str) else text).decode()
+D = f"{TODAY[8:]}/{TODAY[5:7]}/{TODAY[:4]}"
+csv_text = f"""My Bank Ltd,,,,,
+Account No : XX1234,,,,,
+Date,Narration,Chq./Ref.No.,Withdrawal Amt.,Deposit Amt.,Closing Balance
+{D},NEFT CR KAVI,UTR900100200,,"1,500.50","1,500.50"
+{D},CHQ DEP,CHQ777001,,700.00,"2,200.50"
+{D},UPI GLASS HOUSE,UTR900100300,250.00,,"1,950.50"
+{D},CHARGES,,59.00,,"1,891.50"
+{D},UNKNOWN DEPOSIT,,,42.00,"1,933.50"
+,Total,,309,2242.5,
+"""
+f = bank.read_statement("hdfc.csv", b64(csv_text)); ok("statement: titles found below the address", f["guess"] == {"date": 0, "text": 1, "reference": 2, "out": 3, "in": 4, "balance": 5} and len(f["rows"]) == 6, f)
+m = bank.match_statement(CO, HDFC, json.dumps(f["rows"]), json.dumps(f["guess"])); got = {x["text"]: x["status"] for x in m["rows"]}
+ok("statement: matched with both books", got == {"NEFT CR KAVI": "In all three", "CHQ DEP": "Not in Tally", "UPI GLASS HOUSE": "In all three", "CHARGES": "Not in ERPNext", "UNKNOWN DEPOSIT": "Only on the statement"}, got)
+ok("statement: total line skipped, what the bank lacks is listed", m["skipped"] == 1 and {x["name"] for x in m["only_erp"]} == {"BANK-4", "BANK-5"} and {x["number"] for x in m["only_tally"]} >= {"HAND-2"}, m)
+TALLY.open.remove(T1); m = bank.match_statement(CO, HDFC, f["rows"], f["guess"]); TALLY.open.insert(0, T1); ok("statement: without Tally, ERPNext still", m["tally_error"] and [x["status"] for x in m["rows"]].count("In ERPNext") == 3, m)
+one = f"Txn Date;Description;Amount;Balance\n{D};IN;1500.50 Cr;9\n{D};OUT;250.00 Dr;9\n"
+f = bank.read_statement("x.csv", b64(one)); m = bank.match_statement(CO, HDFC, f["rows"], f["guess"]); ok("statement: one amount column with Dr and Cr, semicolons", [x["amount"] for x in m["rows"]] == [1500.5, -250], (f, m["rows"]))
+for text, want in (("05/04/2026", "2026-04-05"), ("5-4-26", "2026-04-05"), ("05-Apr-2026", "2026-04-05"), ("5 April 2026", "2026-04-05"), ("2026-04-05 00:00:00", "2026-04-05"), ("05.04.2026 10:11", "2026-04-05"), ("31/02/2026", "None"), ("Total", "None"), ("", "None")): ok(f"date {text!r}", str(bank._date(text)) == want, bank._date(text))
+for text, want in (("1,234.50", 1234.5), ("Rs. 500", 500), ("(20.00)", -20), ("-3", -3), ("10 Dr", -10), ("10 CR", 10), ("INR 1,00,000.25", 100000.25), ("", 0), ("-", 0)): ok(f"amount {text!r}", bank._money(text)[0] == want, bank._money(text))
+import datetime as _dt, openpyxl
+wb = openpyxl.Workbook(); ws = wb.active; [ws.append(x) for x in (["Bank"], ["Date", "Particulars", "Debit", "Credit"], [_dt.datetime.fromisoformat(TODAY), "KAVI", None, 1500.5])]; out = io.BytesIO(); wb.save(out)
+x = sys.modules["frappe.utils.xlsxutils"] = type(sys)("frappe.utils.xlsxutils"); x.read_xlsx_file_from_attached_file = lambda fcontent: [list(r) for r in openpyxl.load_workbook(io.BytesIO(fcontent)).active.iter_rows(values_only=True)]
+f = bank.read_statement("s.XLSX", b64(out.getvalue())); m = bank.match_statement(CO, HDFC, f["rows"], f["guess"]); ok("statement: Excel", m["rows"][0]["status"] == "In all three" and m["rows"][0]["date"] == TODAY, m["rows"])
+fails("statement: broken Excel", lambda: bank.read_statement("s.xlsx", b64("nonsense")), "could not be read"); fails("statement: a PDF", lambda: bank.read_statement("s.pdf", b64("x")), "Excel"); fails("statement: no titles", lambda: bank.read_statement("s.csv", b64("a,b\n1,2\n")), "titles"); fails("statement: empty", lambda: bank.read_statement("s.csv", ""), "content")
+fails("statement: wrong columns", lambda: bank.match_statement(CO, HDFC, [["a", "b"]], {"date": 0, "amount": 1}), "Check the columns")
+two = [{"date": TODAY, "amount": 10.0, "text": "A", "reference": ""}, {"date": TODAY, "amount": 10.0, "text": "REF55501", "reference": ""}]
+found, left = bank._match(two, [{"date": TODAY, "amount": 10.0, "reference": "REF55501"}, {"date": TODAY, "amount": 10.0, "reference": ""}], lambda e: (e["reference"],)); ok("statement: the reference decides between equal amounts, each used once", found[1]["reference"] == "REF55501" and found[0]["reference"] == "" and not left, found)
+frappe.session.user = "nobody@example.com"
+for name, fn in (("accounts", lambda: bank.accounts(CO)), ("books", books), ("read", lambda: bank.read_statement("a.csv", b64(csv_text))), ("match", lambda: bank.match_statement(CO, HDFC, [], {}))): fails(f"bank: {name} needs a role", fn, "Not permitted")
+frappe.session.user = "accounts@example.com"; ok("bank: an accounts user may", books()["ok"]); fails("billing: managers only", billing.overview, "Not permitted")
+sim.COMPANIES["accounts@example.com"] = ["Testing Company"]; fails("bank: not another company", books, "no access"); sim.COMPANIES.pop("accounts@example.com"); frappe.session.user = "Administrator"
+
+# --- 3.0: one document, search, subscription
+r = dashboard.get_data("document", document_type="Payment Entry", name="BANK-1"); ok("document: its story", r["rows"] and all(x["name"] == "BANK-1" for x in r["rows"]) and r["rows"][0]["action"] == "created" and r["task"] is None, r)
+ok("document: nothing known", dashboard.get_data("document", document_type="Item", name="NOPE") == {"rows": [], "task": None})
+bad_doc = next(x for x in dashboard.get_data("attention")["rows"]) if dashboard.get_data("attention")["rows"] else None
+if bad_doc: ok("document: what it needs", dashboard.get_data("document", document_type=bad_doc["doctype"], name=bad_doc["name"])["task"] is not None, bad_doc)
+r = dashboard.get_data("search", search="bank-1")["rows"]; ok("search by number", r and r[0]["name"] == "BANK-1", r)
+r = dashboard.get_data("search", search="kavi")["rows"]; ok("search by party, each document once, 12 at most", r and len(r) <= 12 and len({(x["doctype"], x["name"]) for x in r}) == len(r), r)
+ok("search: one letter or a wildcard finds nothing by itself", dashboard.get_data("search", search="k")["rows"] == [] == dashboard.get_data("search", search="")["rows"])
+frappe.session.user = "nobody@example.com"; fails("search needs a role", lambda: dashboard.get_data("search", search="kavi"), "Not permitted"); frappe.session.user = "Administrator"
+r = billing.overview(); ok("subscription: no invented figures", r["payments"] == [] and r["total"] == 0 and r["valid_till"] == "" and r["days_left"] is None and all(p["price"] is None for p in r["plans"]) and len(r["months"]) == 12 and r["months"][-1]["month"] == TODAY[:7], r)
+r = billing.add_payment(TODAY, "1500.50", "Advanced", " INV-9 ", sim.utils.add_days(TODAY, 30)); ok("subscription: a payment counts", r["total"] == 1500.5 and r["months"][-1]["amount"] == 1500.5 and r["days_left"] == 30 and r["payments"][0]["invoice_no"] == "INV-9", r)
+fails("payment: amount", lambda: billing.add_payment(TODAY, 0), "amount"); fails("payment: plan", lambda: billing.add_payment(TODAY, 5, "Gold"), "plans"); fails("payment: dates", lambda: billing.add_payment(TODAY, 5, "", "", sim.utils.add_days(TODAY, -1)), "after")
+ok("payment deleted", billing.delete_payment(r["payments"][0]["name"])["payments"] == [])
+had = len(api.mapping_list()); api.delete_mapping(MAP["cost_center"]); r = api.quick_setup("cost_center"); ok("one ready-made doctype is added, switched off", r["made"] == ["Cost centres"] and len(r["mappings"]) == had and not r["mappings"][-1]["enabled"], r["made"]); fails("unknown ready-made", lambda: api.quick_setup("nope"), "no such")
+ok("start: who is signed in", api.start()["user"]["role"] == "Manager" and api.start()["user"]["name"], api.start()["user"])
+
 engine.clear_old_logs()
 ok("no unexpected errors", not sim.ERRORS, [e[1][-600:] for e in sim.ERRORS][:2])
 print(f"{good} passed, {bad} failed")

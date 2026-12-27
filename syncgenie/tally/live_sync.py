@@ -1126,12 +1126,12 @@ def item_erp_companies(doc):
 
 
 def item_tally_companies(doc):
-    """The companies ticked under Documents when a new item goes to several; else the company of the item."""
+    """The companies ticked under Doctypes > Items when a new item goes to several; else the company of the item."""
     several = conf("tally_item_companies")
     if several is None:
         return matched_companies(item_erp_companies(doc))
     if not several:
-        raise _company_error("New items go to several companies, but no linked company is ticked. Tick them on the Documents page of SyncGenie.")
+        raise _company_error("New items go to several companies, but no linked company is ticked. Tick them on the Items page, under Doctypes, of SyncGenie.")
     return matched_companies(several)
 
 

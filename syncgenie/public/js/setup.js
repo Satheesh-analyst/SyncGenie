@@ -1,4 +1,4 @@
-/* SyncGenie: the setup screens (first setup, documents, companies, ledgers, settings, field mapper). Managers only. */
+/* SyncGenie: the setup screens (first setup, connection, doctypes, customize, companies, ledgers, settings, system check, guide). Managers only. */
 (() => {
   "use strict";
   const { $, $$, esc, api, toast, ask } = new Proxy({}, { get: (_, key) => (...args) => window.Tally[key](...args) }); // dashboard.js is loaded after this file
@@ -11,15 +11,15 @@
   const sw = (a, on, label, extra = "") => `<input type="checkbox" role="switch" class="sw" data-ch="${a}" ${on ? "checked" : ""} aria-label="${esc(label)}" ${extra}>`;
   const SEND = { Save: "On save", Submit: "On submit", Manual: "Button only" };
   const BUILT_IN = [
-    ["sync_customers", "Customers", "Ledger with the customer's name, the customer ID as alias, and all addresses, phone numbers, bank accounts and GST details", "On save", '<circle cx="12" cy="8" r="3.600"/><path d="M4.800 20c.6-4 3.400-6 7.200-6s6.600 2 7.200 6"/>'],
-    ["sync_items", "Items", "New items only: stock item with its unit, stock group and HSN code", "On creation", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>'],
-    ["sync_invoices", "Sales invoices and credit notes", "With the figures confirmed in the Sync popup. Cancelled or deleted in ERPNext: done in Tally too", "Sync button", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>']];
+    ["sync_customers", "Customers", "Ledger with the customer's name, the customer ID as alias, and all addresses, phone numbers, bank accounts and GST details", "On save", '<circle cx="12" cy="8" r="3.600"/><path d="M4.800 20c.6-4 3.400-6 7.200-6s6.600 2 7.200 6"/>', "customers"],
+    ["sync_items", "Items", "New items only: stock item with its unit, stock group and HSN code", "On creation", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>', "items"],
+    ["sync_invoices", "Sales invoices and credit notes", "With the figures confirmed in the Sync popup. Cancelled or deleted in ERPNext: done in Tally too", "With the Sync button", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>', "invoices"]];
 
   /* ---------------------------------------------------------------- frame */
   const page = (id, html) => { document.body.classList.remove("wizard"); $("#setup").innerHTML = `<div class="show">${html}</div>`; };
   const head = (t, p, right = "") => `<div class="title"><div><h2>${t}</h2><p>${p}</p></div><div class="row">${right}</div></div>`;
   const reload = async () => { D = await api("bootstrap"); };
-  const SCREENS = { documents: arg => arg ? editor(arg) : documents(), links: () => companies(), ledgers: () => ledgers(), settings: () => settings(), check: () => systemCheck(), guide: arg => guide(arg) };
+  const SCREENS = { doctypes: arg => !arg ? doctypes() : BUILT_PAGES[arg] ? builtInPage(arg) : editor(arg), customize: arg => arg === "new" ? chooser() : customize(), connection: () => connection(), links: () => companies(), ledgers: () => ledgers(), settings: () => settings(), check: () => systemCheck(), guide: arg => guide(arg) };
 
   let skip = false;
   window.TallySetup = {
@@ -28,6 +28,16 @@
       M = null; dirty = false;
       if (!$("#setup").children.length) page(tab, '<div class="notice"><div class="bone"></div><div class="bone"></div><div class="bone"></div></div>');
       try { if (!D) await reload(); await SCREENS[tab](arg); } catch (e) { page(tab, `<div class="note bad">${esc(e.message)}</div>`); }
+    },
+    places() { // what the search finds besides the pages
+      const gear = '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M18.400 5.600l-2.100 2.100M7.700 16.300l-2.100 2.100"/>';
+      const at = (to, where, list) => list.forEach(([title, words]) => window.Tally.places.push([title, where, to, words || "", gear]));
+      at("#doctypes/customers", "Doctypes > Customers", [["Customers", "ledger party"], ["A new customer goes to", "lead company"], ["Group for customers", "sundry debtors"]]);
+      at("#doctypes/items", "Doctypes > Items", [["Items", "stock product"], ["Create new items in several companies", ""], ["Rename items in Tally too", ""]]);
+      at("#doctypes/invoices", "Doctypes > Sales invoices", [["Sales invoices and credit notes", "popup sync"], ["Credit note starts with the values in Tally", "return"], ["Voucher types", "sales credit note"]]);
+      at("#customize/new", "Customize", [["Add a new doctype", "custom mapping fields"]]);
+      at("#connection", "Setup > Connection", [["Tally address", "url port 9000 ip"], ["Download Tailscale", "vpn install network"], ["Where Tally runs", "cloud local"]]);
+      at("#settings", "Setup > Settings", [["Live sync on or off", "pause"], ["Wait for Tally (seconds)", "timeout"], ["Tally version", "older"], ["Round off ledger", ""], ["Default godown", "warehouse"], ["Discount ledger", ""], ["Try again every 10 minutes", "retry failed"], ["Tell the person who saved the document", "notify message"], ["Keep activity (days)", "history log"]]);
     },
     leave() { M = null; dirty = false; $("#setup").innerHTML = ""; },
     may_leave(event) {
@@ -68,7 +78,7 @@
   const place = () => TallyGuide.places.find(p => p.key === D.settings.tally_place) || TallyGuide.places[1];
   const placeCards = () => `<div class="places" role="radiogroup" aria-label="Where does your Tally run?">${TallyGuide.places.map(p => `<label class="place"><input type="radio" name="place" value="${esc(p.key)}" data-ch="place" ${D.settings.tally_place === p.key ? "checked" : ""}><span><strong>${esc(p.title)}</strong><span class="small">${esc(p.text)}</span></span></label>`).join("")}</div>`;
   const myParts = () => TallyGuide.parts.filter(p => !p.only || p.only.includes(place().key));
-  change.place = async el => { D.settings.tally_place = el.value; if (!inWizard()) { await api("save_settings", { values: { tally_place: el.value } }); guide(); } };
+  change.place = async el => { D.settings.tally_place = el.value; if (!inWizard()) { await api("save_settings", { values: { tally_place: el.value } }); location.hash.startsWith("#guide") ? guide() : connection(); } };
   act.wPlace = async () => {
     if (!D.settings.tally_place) return toast("Choose where your Tally runs.", true);
     await api("save_settings", { values: { tally_place: D.settings.tally_place } }); W.step = 2; wizard();
@@ -138,15 +148,14 @@
     try { await api("save_settings", { companies: D.companies }); toast("Saved"); } catch (e) { c.new_items = el.checked ? 0 : 1; el.checked = !el.checked; throw e; }
   };
   change.coreRule = async el => { D.settings.customer_companies = el.value; if (!inWizard()) { await api("save_settings", { values: { customer_companies: el.value } }); toast("Saved"); } };
-  const mapRow = m => `<div class="li"><div class="grow"><a class="t" href="#documents/${encodeURIComponent(m.name)}">${esc(m.title)}</a>
-      <div class="muted small">${esc(m.document_type)} to ${esc(m.target_label)}</div></div>
+  const mapRow = m => `<div class="li"><a class="go" href="#doctypes/${encodeURIComponent(m.name)}">${icon(window.Tally.icon(m.document_type))}<span class="grow"><span class="t">${esc(m.title)}</span>
+      <span class="muted small" style="display:block">${esc(m.document_type)} to ${esc(m.target_label)}. ${SEND[m.send_on]}</span></span></a>
       ${m.tested ? "" : '<span class="tag warn" title="Tried with a simulated Tally only. Test it on a sample company first.">Beta</span>'}
-      <span class="muted small">${SEND[m.send_on]}</span>
-      <a class="btn" href="#documents/${encodeURIComponent(m.name)}">Edit</a>${sw("toggle", m.enabled, `Sync ${m.title}`, `data-name="${esc(m.name)}"`)}</div>`;
+      ${sw("toggle", m.enabled, `Sync ${m.title}`, `data-name="${esc(m.name)}"`)}<a href="#doctypes/${encodeURIComponent(m.name)}" class="muted" aria-label="Settings of ${esc(m.title)}">${window.Tally.ARROW}</a></div>`;
   change.toggle = async el => {
     try { D.mappings = await api("toggle_mapping", { name: el.dataset.name, enabled: el.checked ? 1 : 0 }); toast(el.checked ? "Switched on" : "Switched off"); }
     catch (e) { el.checked = !el.checked; throw e; }
-    if (el.checked && await alsoSuppliers(D.mappings.find(m => m.name === el.dataset.name)?.document_type)) await documents();
+    if (el.checked && await alsoSuppliers(D.mappings.find(m => m.name === el.dataset.name)?.document_type)) await SCREENS[location.hash.startsWith("#customize") ? "customize" : "doctypes"]();
   };
   // Purchases need their supplier in Tally
   async function alsoSuppliers(doctype) {
@@ -158,25 +167,54 @@
   }
 
   /* ---------------------------------------------------------------- document types */
-  async function documents() {
+  const own = () => D.mappings.filter(m => !D.templates.some(t => t.key === m.template));
+  const PLAN = '<span class="tag plan">Advanced plan</span>';
+  async function doctypes() {
     await reload();
-    const groups = ["Accounting", "Stock", "Orders"], more = D.templates.some(t => !D.mappings.some(m => m.template === t.key));
-    page("documents", head("Documents", "Choose what goes to Tally.", `<a class="btn" href="#documents/new">New mapping</a>`) +
-      `<section class="card"><header><h2>Built in</h2><span class="muted small">Ready to use, nothing to map</span></header>${builtIn()}${itemRule()}${renameRule()}${returnRule()}<div class="pad" style="border-top:1px solid var(--line)">${customerRule()}</div></section>
-      <section class="card"><header><h2>More documents</h2><span class="muted small">Beta: try each one on a sample company first</span></header>
-        ${D.mappings.length ? "" : '<div class="empty_card">Purchases, payments, journals, stock and your own document types can go to Tally too.</div>'}
-        ${groups.map(g => { const r = D.mappings.filter(m => m.group === g); return r.length ? `<div class="grp" style="padding:16px 18px 4px">${g}</div>${r.map(mapRow).join("")}` : ""; }).join("")}
-        ${more ? `<div class="foot"><button class="btn" data-act="addReady">Add ready-made mappings</button></div>` : ""}</section>`);
+    const groups = ["Accounting", "Stock", "Orders"], mine = own(), missing = t => !D.mappings.some(m => m.template === t.key);
+    const readyRow = t => `<div class="li"><span class="go">${icon(window.Tally.icon(t.document_type))}<span class="grow"><span class="t">${esc(t.title)}</span><span class="muted small" style="display:block">${esc(t.document_type)} to ${esc(cat(t.target).label)}. Not added yet</span></span></span><button class="btn" data-act="addOne" data-key="${esc(t.key)}">Add</button></div>`;
+    page("doctypes", head("Doctypes", "What goes to Tally. Open one for its settings, from basic to advanced.", `<a class="btn pri" href="#customize/new">Add a doctype</a>`) +
+      `<section class="card"><header><h2>Built in</h2><span class="muted small">Ready to use, nothing to map</span></header>${BUILT_IN.map(([key, title, , on, path, to]) => `<div class="li"><a class="go" href="#doctypes/${to}">${icon(path)}<span class="grow"><span class="t">${title}</span><span class="muted small" style="display:block">${BUILT_PAGES[to].short}. ${on}</span></span></a>${sw("core", D.settings[key], `Send ${title}`, `data-key="${key}"`)}<a href="#doctypes/${to}" class="muted" aria-label="Settings of ${title}">${window.Tally.ARROW}</a></div>`).join("")}</section>
+      ${mine.length ? `<section class="card"><header><h2>Customised by you</h2><a href="#customize">Customize</a></header>${mine.map(mapRow).join("")}</section>` : ""}
+      ${groups.map(g => { const r = D.mappings.filter(m => m.group === g && !mine.includes(m)), more = D.templates.filter(t => missing(t) && cat(t.target).group === g); return r.length + more.length ? `<section class="card"><header><h2>${g}</h2><span class="muted small">Ready-made. Beta: try each one on a sample company first</span></header>${r.map(mapRow).join("")}${more.map(readyRow).join("")}</section>` : ""; }).join("")}`);
   }
-  act.addReady = async () => { const r = await api("quick_setup"); toast(`Added: ${r.made.join(", ")}`); await documents(); };
+  act.addOne = async el => { await api("quick_setup", { template: el.dataset.key }); await reload(); toast("Added, switched off. Check it, then switch it on."); location.hash = "#doctypes/" + encodeURIComponent(D.mappings.find(m => m.template === el.dataset.key).name); };
+
+  /* ---------------------------------------------------------------- the built-in ones, each with its own page */
+  const input = (k, l, h = "", type = "text") => `<label class="f"><span>${l}</span><input type="${type}" data-ch="set" data-key="${k}" value="${esc(D.settings[k])}">${h ? `<small>${h}</small>` : ""}</label>`;
+  const BUILT_PAGES = {
+    customers: { type: "Customer", short: "Each customer becomes a ledger", advanced: () => `<div class="pad grid2">${customerRule()}${input("customer_group", "Group for customers", "The Tally group of new customer ledgers.")}</div>` },
+    items: { type: "Item", short: "Each new item becomes a stock item", advanced: () => itemRule() + renameRule() },
+    invoices: { type: "Sales Invoice", short: "Sent with the figures confirmed in the Sync popup", advanced: () => returnRule() + `<div class="pad grid2" style="border-top:1px solid var(--line)">${input("sales_voucher_type", "Voucher type for sales invoices")}${input("credit_note_voucher_type", "Voucher type for credit notes")}</div>` },
+  };
+  async function builtInPage(key) {
+    await reload();
+    const [setting, title, text, on] = BUILT_IN.find(b => b[5] === key), mine = BUILT_PAGES[key], saves = key !== "items";
+    window.Tally.crumbs([title]);
+    page("doctypes", head(title, mine.short + ".", `<a class="btn" href="#history/${encodeURIComponent(mine.type)}">See activity</a>`) +
+      `<section class="card"><header><h2>Basic</h2></header><div class="li"><div class="grow"><div class="t">Send to Tally</div><div class="small">${text}</div></div>${sw("core", D.settings[setting], `Send ${title}`, `data-key="${setting}"`)}</div>
+        <div class="li"><span class="grow">When</span><span class="muted">${on}</span></div></section>
+      <section class="card"><header><h2>Advanced</h2></header>${mine.advanced()}</section>` + (saves ? '<div class="savebar"><span class="grow"></span><button class="btn pri" data-act="setSave">Save</button></div>' : ""));
+  }
+
+  /* ---------------------------------------------------------------- customize */
+  async function customize() {
+    await reload();
+    const mine = own(), ready = D.mappings.filter(m => !mine.includes(m));
+    page("customize", head("Customize", "Send any other ERPNext doctype to Tally, also one you made yourself, or change how a ready-made one is mapped.", `${PLAN}<a class="btn pri" href="#customize/new">Add a new doctype</a>`) +
+      `<div class="note">Customizing is part of the Advanced plan. Plans are not enforced yet, so you can use it now.</div>
+      <section class="card"><header><h2>Added by you</h2></header>${mine.length ? mine.map(mapRow).join("") : '<div class="empty_card">Nothing yet. Add a doctype, choose what it becomes in Tally, then drag its fields across.</div>'}</section>
+      ${ready.length ? `<section class="card"><header><h2>Change a ready-made one</h2><span class="muted small">Its fields, conditions and timing</span></header>${ready.map(mapRow).join("")}</section>` : ""}`);
+  }
 
   let P = null;           // new mapping: chosen doctype and target
   async function chooser() {
     P = { all: await api("doctypes"), dt: "", target: "", q: "" };
-    page("documents", head("New mapping", "Pick an ERPNext document and what it becomes in Tally.") + `<div class="pick">
-      <section class="card"><header><h2>ERPNext document</h2></header><div style="padding:12px 12px 4px"><input type="search" id="p-q" placeholder="Search ${P.all.length} document types" aria-label="Search document types"></div><div class="list" id="p-dt"></div></section>
+    window.Tally.crumbs(["Add a new doctype"]);
+    page("customize", head("Add a new doctype", "Pick an ERPNext doctype and what it becomes in Tally.", PLAN) + `<div class="pick">
+      <section class="card"><header><h2>ERPNext doctype</h2></header><div style="padding:12px 12px 4px"><input type="search" id="p-q" placeholder="Search ${P.all.length} document types" aria-label="Search document types"></div><div class="list" id="p-dt"></div></section>
       <section class="card"><header><h2>Tally record</h2></header><div class="list" id="p-tg"></div></section></div>
-      <div class="savebar"><span class="grow muted" id="p-sum"></span><a class="btn" href="#documents">Cancel</a><button class="btn pri" data-act="pickGo" id="p-go">Map fields</button></div>`);
+      <div class="savebar"><span class="grow muted" id="p-sum"></span><a class="btn" href="#customize">Cancel</a><button class="btn pri" data-act="pickGo" id="p-go">Map fields</button></div>`);
     $("#p-q").oninput = e => { P.q = e.target.value.toLowerCase(); drawPick(); };
     drawPick(); $("#p-q").focus();
   }
@@ -194,7 +232,6 @@
   /* ---------------------------------------------------------------- drag-and-drop mapper */
   let F, opened, sel, shown;     // field groups, expanded links {path: fields}, field picked by click
   async function editor(name) {
-    if (name === "new") return chooser();
     M = await api("get_mapping", { name });
     await openEditor(false);
   }
@@ -204,14 +241,18 @@
     M.cond = JSON.parse(M.conditions || "[]");
     await loadUsedLinks();
     const t = cat(M.target);
-    page("documents", head(`<span>${esc(M.document_type)}</span> <span class="muted" style="font-weight:400">to</span> ${esc(t.label)}`, "Drag a field onto a Tally field, or click one and then the other.",
+    window.Tally.crumbs([M.title]);
+    tab = isNew ? "fields" : "basic";
+    page("doctypes", head(`<span>${esc(M.document_type)}</span> <span class="muted" style="font-weight:400">to</span> ${esc(t.label)}`, "Basic settings first. Under Field mapping, drag a field onto a Tally field, or click one and then the other.",
       `${t.tested ? "" : '<span class="tag warn">Beta: try it on a sample company first</span>'}<button class="btn" data-act="autoFill">Map automatically</button><button class="btn" data-act="preview">Preview</button>`) +
-      `<div class="mapper"><section class="card src" aria-label="ERPNext fields"><div style="padding:12px 12px 6px"><input type="search" id="q" placeholder="Search fields" aria-label="Search fields"></div><div class="list" id="src"></div></section>
+      `<div class="tabs" role="group" aria-label="Part">${[["basic", "Basic"], ["fields", "Field mapping"], ["conditions", "Conditions"]].map(([k, l]) => `<button type="button" data-act="part" data-key="${k}" aria-pressed="${k === tab}">${l}</button>`).join("")}</div><div class="mapper on_${tab}"><section class="card src" aria-label="ERPNext fields"><div style="padding:12px 12px 6px"><input type="search" id="q" placeholder="Search fields" aria-label="Search fields"></div><div class="list" id="src"></div></section>
        <div id="dst"></div></div>
        <div class="savebar"><span class="grow small muted" id="state"></span>${M.name ? '<button class="btn danger" data-act="del">Delete</button>' : ""}<label class="row"><span>Sync</span>${sw("mEnabled", M.enabled, "Sync this document type")}</label><button class="btn pri" data-act="save">Save</button></div>`);
     $("#q").oninput = drawSrc;
     drawSrc(); drawDst();
   }
+  let tab = "basic";
+  act.part = el => { tab = el.dataset.key; $(".mapper").className = `mapper on_${tab}`; $$(".tabs button").forEach(b => b.setAttribute("aria-pressed", b === el)); scrollTo(0, 0); };
   const allFields = () => [...F.flatMap(g => g.fields.map(f => ({ ...f, group: g }))), ...Object.values(opened).flatMap(o => o.fields.map(f => ({ ...f, group: o.group, via: o.label })))];
   function labelOf(path) {
     const f = allFields().find(x => x.path === path);
@@ -271,12 +312,12 @@
       return `<div class="slot"><div class="lab">${esc(f.label)}${f.required ? ' <span class="req" title="Tally needs this">*</span>' : ""}</div><div class="row" style="flex-wrap:nowrap">${inner}</div></div>`;
     };
     $("#dst").innerHTML = t.sections.map(s => `<section class="card" data-sec="${s.key}"><header><h2>${esc(s.label)}</h2>${s.table ? '<span class="muted small">One for each row of a table</span>' : ""}</header><div style="padding:8px 0">${s.fields.map(f => slot(s, f)).join("")}</div></section>`).join("") + `
-      <section class="card"><header><h2>When and how</h2></header><div class="pad grid2">
+      <section class="card" data-part="basic"><header><h2>When and how</h2></header><div class="pad grid2">
         <label class="f"><span>Name</span><input type="text" data-ch="opt" data-key="title" value="${esc(M.title)}"></label>
         <label class="f"><span>Send</span><select data-ch="opt" data-key="send_on">${opt("send_on", "Save", "When saved")}${opt("send_on", "Submit", "When submitted")}${opt("send_on", "Manual", "Only with the Send to Tally button")}</select></label>
         <label class="f"><span>Company</span><select data-ch="opt" data-key="company_mode">${opt("company_mode", "From the document", "From the document")}${opt("company_mode", "All linked companies", "All linked companies")}</select></label></div>
         ${[["update_existing", "Update it in Tally when it changes"], ["create_missing", "Create missing customers and items first"], ...(t.kind === "voucher" ? [["cancel_in_tally", "Cancel in Tally when cancelled in ERPNext"]] : [])].map(([k, l]) => `<div class="li"><span class="grow">${l}</span>${sw("flag", M[k], l, `data-key="${k}"`)}</div>`).join("")}</section>
-      <section class="card"><header><h2>Only send when</h2><button class="btn link" data-act="condAdd">Add condition</button></header>${M.cond.map((c, i) => `<div class="li" style="flex-wrap:wrap">
+      <section class="card" data-part="conditions"><header><h2>Only send when</h2><button class="btn link" data-act="condAdd">Add condition</button></header>${M.cond.map((c, i) => `<div class="li" style="flex-wrap:wrap">
         <select style="flex:2 1 150px;width:auto" data-ch="cond" data-i="${i}" data-key="field" aria-label="Field">${F[0].fields.filter(f => !f.only_open).map(f => `<option value="${esc(f.path)}" ${f.path === c.field ? "selected" : ""}>${esc(f.label)}</option>`).join("")}</select>
         <select style="flex:1 1 110px;width:auto" data-ch="cond" data-i="${i}" data-key="op" aria-label="Test">${[["=", "is"], ["!=", "is not"], [">", "is more than"], ["<", "is less than"], ["set", "is filled in"], ["not set", "is empty"]].map(([v, l]) => `<option value="${esc(v)}" ${v === c.op ? "selected" : ""}>${l}</option>`).join("")}</select>
         ${/set/.test(c.op) ? "" : `<input type="text" style="flex:1 1 110px;width:auto" data-ch="cond" data-i="${i}" data-key="value" value="${esc(c.value)}" aria-label="Value">`}<button class="ico" data-act="condDel" data-i="${i}" aria-label="Remove condition">✕</button></div>`).join("") || '<div class="li muted">Every document is sent.</div>'}</section>`;
@@ -379,11 +420,11 @@
   act.save = async () => {
     const isNew = !M.name, r = await api("save_mapping", { data: payload() });
     dirty = false; toast("Saved"); await reload();
-    if (isNew) return location.hash = `#documents/${encodeURIComponent(r.name)}`;
+    if (isNew) return location.hash = `#doctypes/${encodeURIComponent(r.name)}`;
     M.enabled = r.enabled; drawState();
     if (r.enabled) await alsoSuppliers(r.document_type);
   };
-  act.del = async () => { if (!await ask("Delete this mapping?", `"${M.title}" will be removed. Nothing changes in Tally.`, "Delete", true)) return; await api("delete_mapping", { name: M.name }); dirty = false; toast("Deleted"); location.hash = "#documents"; };
+  act.del = async () => { if (!await ask("Delete this mapping?", `"${M.title}" will be removed. Nothing changes in Tally.`, "Delete", true)) return; await api("delete_mapping", { name: M.name }); dirty = false; toast("Deleted"); location.hash = "#doctypes"; };
 
   /* ---------------------------------------------------------------- preview */
   act.preview = async () => {
@@ -471,11 +512,11 @@
   /* ---------------------------------------------------------------- settings */
   async function settings() {
     await reload();
-    const s = D.settings, inp = (k, l, h = "", type = "text") => `<label class="f"><span>${l}</span><input type="${type}" data-ch="set" data-key="${k}" value="${esc(s[k])}">${h ? `<small>${h}</small>` : ""}</label>`;
-    page("settings", head("Settings", "How ERPNext reaches Tally, and the names it uses there.", `<label class="row"><span>Live sync</span>${sw("live", s.enabled, "Live sync")}</label><button class="btn" data-act="setCheck">Save and check connection</button>`) + `<div id="conn"></div>
+    const s = D.settings, inp = input;
+    page("settings", head("Settings", "How ERPNext reaches Tally, and what happens when it cannot. The settings of customers, items and invoices are under Doctypes.", `<label class="row"><span>Live sync</span>${sw("live", s.enabled, "Live sync")}</label><button class="btn" data-act="setCheck">Save and check connection</button>`) + `<div id="conn"></div>
       <section class="card"><header><h2>Connection</h2></header><div class="pad grid2">${inp("tally_url", "Tally address", "Keep this on a private network. Tally has no password on this port.")}${inp("timeout", "Wait for Tally (seconds)", "", "number")}
         <label class="f"><span>Tally version</span><select data-ch="set" data-key="ledger_format">${["TallyPrime 3 or later", "Older"].map(o => `<option ${s.ledger_format === o ? "selected" : ""}>${o}</option>`).join("")}</select></label></div></section>
-      <section class="card"><header><h2>Names in Tally</h2></header><div class="pad grid2">${inp("round_off_ledger", "Round off ledger")}${inp("godown", "Default godown")}${inp("customer_group", "Group for customers")}${inp("sales_voucher_type", "Voucher type for sales invoices")}${inp("credit_note_voucher_type", "Voucher type for credit notes")}${inp("discount_ledger", "Discount ledger", "Used by the document types under More documents only.")}</div></section>
+      <section class="card"><header><h2>Names in Tally</h2></header><div class="pad grid2">${inp("round_off_ledger", "Round off ledger")}${inp("godown", "Default godown")}${inp("discount_ledger", "Discount ledger", "Used by the ready-made and customised doctypes only.")}</div></section>
       <section class="card"><header><h2>When sending fails, and activity</h2></header>
         <div class="li"><span class="grow">Try again every 10 minutes</span>${sw("setFlag", s.auto_retry, "Try again every 10 minutes", 'data-key="auto_retry"')}</div>
         <div class="li"><span class="grow">Tell the person who saved the document</span>${sw("setFlag", s.notify_user, "Tell the person who saved the document", 'data-key="notify_user"')}</div>
@@ -490,6 +531,42 @@
   change.setFlag = el => { D.settings[el.dataset.key] = el.checked ? 1 : 0; dirty = true; };
   act.setSave = async () => { await api("save_settings", { values: D.settings }); dirty = false; toast("Saved"); };
   act.setCheck = async () => { await act.setSave(); location.hash = "check"; };
+
+  /* ---------------------------------------------------------------- connection: the console */
+  let side = "tally";
+  const DOWNLOAD = "https://tailscale.com/download/";
+  function connection() {
+    const near = place().key === "Same network";
+    page("connection", head("Connection", "Connect ERPNext with TallyPrime: on a computer in your office, or in the cloud.", '<a class="btn" href="#guide">All steps in detail</a>') +
+      `<section class="card"><header><h2>1. Where does your Tally run?</h2></header><div class="pad">${placeCards()}</div></section>
+      ${near ? '<div class="note section">Both are in the same network, so Tailscale is not needed. Use the network address of the Tally computer.</div>' : `<section class="card"><header><h2>2. Install Tailscale on both computers</h2><span class="muted small">A private network between ERPNext and Tally</span></header>
+        <div class="pad"><div class="tabs" role="group" aria-label="Computer">${[["tally", "Tally computer (Windows)"], ["server", "ERPNext server (Linux)"]].map(([k, l]) => `<button type="button" data-act="side" data-key="${k}" aria-pressed="${k === side}">${l}</button>`).join("")}</div><div id="side_box">${sideBox()}</div></div></section>`}
+      <section class="card"><header><h2>${near ? 2 : 3}. Connect</h2></header><div class="pad"><label class="f"><span>Tally address</span><div class="row"><input type="text" class="grow" id="c-url" value="${esc(D.settings.tally_url || "http://")}" placeholder="${esc(place().hint)}"><button class="btn pri" data-act="connect">Save and connect</button></div><small>${esc(place().address)}</small></label></div></section>
+      <div class="console section"><div><strong>Console</strong><button class="btn" data-act="conCheck">Check connection</button><button class="btn" data-act="conCompanies">Find companies</button><button class="btn" data-act="conServer">Server address</button></div>
+        <div class="screen" id="screen" role="log" tabindex="0" aria-label="Console"><div>Press a button. Each check runs from the ERPNext server to your Tally, and changes nothing.</div></div></div>
+      <div class="note section">${rich(TallyGuide.warnings[0])}</div>`);
+  }
+  const sideBox = () => {
+    const p = TallyGuide.parts.find(x => x.key === (side === "tally" ? "pc" : "server"));
+    return (side === "tally" ? `<div class="row" style="margin-bottom:12px"><a class="btn pri" href="${DOWNLOAD}windows" target="_blank" rel="noopener">Download Tailscale for Windows</a><span class="muted small">Opens tailscale.com. Download it on the computer where Tally runs.</span></div>` : "") + partBody({ ...p, form: false });
+  };
+  act.side = el => { side = el.dataset.key; $$(".tabs button").forEach(b => b.setAttribute("aria-pressed", b === el)); $("#side_box").innerHTML = sideBox(); };
+  const say = (text, css = "") => { const s = $("#screen"); if (!s) return; s.insertAdjacentHTML("beforeend", `<div class="${css}">${text}</div>`); s.scrollTop = s.scrollHeight; };
+  const told = async (what, work) => { $("#screen").innerHTML = ""; say(`&gt; ${esc(what)}`, "cmdline"); try { await work(); } catch (e) { say(esc(e.message), "bad"); } };
+  act.conCheck = () => told("Check connection", async () => {
+    const lines = (await api("check_everything")).connection;
+    for (const l of lines) say(`${esc(l.title)}: ${esc(l.message)}${l.guide && l.state !== "ok" ? ` <button type="button" data-act="helpPart" data-part="${l.guide}">Show me how</button>` : ""}`, l.state === "skip" ? "" : l.state);
+    say(lines.some(l => l.state === "bad") ? "Not connected yet. Solve the first problem above, then check again." : 'Connected. Next: <button type="button" data-act="toLinks">link your companies</button>');
+  });
+  act.conCompanies = () => told("Find companies", async () => {
+    T = await api("test_connection");
+    if (!T.ok) return say(esc(T.message), "bad");
+    T.open.forEach(n => say(esc(n), "ok"));
+    say(T.open.length ? `${T.open.length} open in Tally.` : "Tally answers, but no company is open in it.", T.open.length ? "" : "warn");
+  });
+  act.conServer = () => told("Server address", async () => { await reload(); D.server_ip ? say(`This ERPNext server is in Tailscale. Its address is ${esc(D.server_ip)}`, "ok") : say("This server has no Tailscale address. Follow the steps for the ERPNext server, or use the same network.", "warn"); });
+  act.toLinks = () => { location.hash = "links"; };
+  act.connect = async () => { const url = $("#c-url").value.trim(); await api("save_settings", { values: { tally_url: url } }); D.settings.tally_url = url; toast("Address saved"); $("#screen").scrollIntoView({ block: "center", behavior: "smooth" }); await act.conCheck(); };
 
   /* ---------------------------------------------------------------- system check */
   const SIGN = { ok: ["ok", '<path d="M5 12.500l4.500 4.500L19 7.500"/>', "In order"], bad: ["bad", '<path d="M7 7l10 10M17 7L7 17"/>', "Problem"], warn: ["warn", '<path d="M12 7v6M12 16.500v.500"/>', "Look at this"], skip: ["", '<path d="M7 12h10"/>', "Not checked"] };
