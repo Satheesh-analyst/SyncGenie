@@ -340,6 +340,7 @@ fails("nothing ticked is refused", lambda: api.save_settings(companies=[{**c, "n
 api.save_settings(companies=two); TALLY.open.remove("Testing Company"); n = len(sim.POPUPS); item("M-CLOSED"); ok("a closed company does not hold up the other", where("M-CLOSED") == (True, False) and "M-CLOSED" in live_sync.failed_names("Item") and "not in every Tally company yet" in str(sim.POPUPS[n:]), sim.POPUPS[n:])
 TALLY.open.append("Testing Company"); n = len(TALLY.requests); live_sync.push_item("M-CLOSED"); ok("after it is opened, only that one is asked", where("M-CLOSED") == (True, True) and "M-CLOSED" not in live_sync.failed_names("Item") and not any("NOVA" in q for q in TALLY.requests[n:]))
 api.save_settings({"items_everywhere": 0})
+frappe.conf.tally_item_companies = ["Nova Windows"]; item("M-OLDCONF", item_defaults=[{"company": CO}]); ok("switch off: a leftover of the earlier app in site_config is not used", where("M-OLDCONF") == (True, False), where("M-OLDCONF")); frappe.conf.pop("tally_item_companies")
 
 # --- 2.3: a credit note starts with what its invoice holds in Tally
 def changed(name, qty, rate, taxes, off):

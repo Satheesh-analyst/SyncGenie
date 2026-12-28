@@ -34,8 +34,8 @@ def legacy(key):
         return linked_companies() or {"(none linked yet)": "(none linked yet)"}
     if key == "tally_company_exact":
         return 1
-    if key == "tally_item_companies":  # None = the company of the item
-        return item_companies() if cint(s.items_everywhere) else None
+    if key == "tally_item_companies":  # 0 = the company of the item. Not None: that would read the earlier app's value in site_config
+        return item_companies() if cint(s.items_everywhere) else 0
     if key == "tally_return_values":
         return cint(s.return_from_tally)
     if key == "tally_customer_rule":

@@ -35,7 +35,8 @@
       <nav class="tabs" aria-label="Bank reconciliation"><a href="#bank" ${statement ? "" : 'aria-current="page"'}>ERPNext and Tally</a><a href="#bank/statement" ${statement ? 'aria-current="page"' : ""}>Bank statement</a></nav>
       ${where(list, !statement)}<div id="bank_result">${!list.length ? notice("This company has no bank or cash account in ERPNext.") : statement ? statement_html() : S.books ? books_html() : notice("Choose the dates and press Compare. Tally is asked live.")}</div>`;
   };
-  const result = html => { const at = $("#bank_result"); if (at) at.innerHTML = `<div class="show">${html}</div>`; };
+  const result = html => { const at = $("#bank_result"); if (at) { at.inert = false; at.innerHTML = `<div class="show">${html}</div>`; } };
+  const working = () => { const at = $("#bank_result"), old = at?.firstElementChild; if (at) at.inert = true; setTimeout(() => { if (old?.isConnected) result(bones); }, 300); }; // a quick answer needs no grey bars
   const again = async () => { const at = location.hash.split("/")[1]; box.innerHTML = `<div>${await extra.bank([at])}</div>`; };
 
   /* ---------------------------------------------------------------- ERPNext and Tally */
@@ -43,7 +44,7 @@
   async function compare() {
     const mine = ++run;
     S.books = null; S.key = ""; S.search = "";
-    result(bones);
+    working();
     let html;
     try { S.books = await server("tally.bank.books", { company: S.company, account: S.account, from_date: S.from, to_date: S.to }); html = books_html(); } catch (e) { html = failed(e); }
     if (mine === run && !location.hash.includes("statement")) result(html);
@@ -82,7 +83,7 @@
   async function read_file(file) {
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) return toast("The file is larger than 5 MB.", true);
-    result(bones);
+    working();
     try {
       const url = await new Promise((yes, no) => { const r = new FileReader(); r.onload = () => yes(r.result); r.onerror = () => no(new Error("The file could not be read.")); r.readAsDataURL(file); });
       S.file = { name: file.name, ...await server("tally.bank.read_statement", { filename: file.name, content: url.slice(url.indexOf(",") + 1) }) };

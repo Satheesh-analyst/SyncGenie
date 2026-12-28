@@ -116,55 +116,43 @@
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     }
 
-    // The highlight slides from the chosen button to the next one. change() makes the choice.
-    function glide(chosen_one, change) {
-        const from = $(chosen_one)?.getBoundingClientRect();
-        change();
-        const button = $(chosen_one), to = button?.getBoundingClientRect();
-        if (!from?.width || !to?.width || from.x === to.x && from.y === to.y) return;
-        button.animate([{ transform: `translate(${from.x - to.x}px, ${from.y - to.y}px)`, width: from.width + "px", height: from.height + "px" }, { transform: "none", width: to.width + "px", height: to.height + "px" }],
-            { duration: 420, easing: "cubic-bezier(.3, .9, .3, 1)", pseudoElement: "::before" });
-    }
-    let turn = ""; // the side the next content comes from: right, left or none
-
-    // New content comes in while the old content goes out to the other side
-    function swap(box, html, side = "") {
-        $$(":scope > .ghost", box).forEach(old => old.remove());
-        const next = document.createElement("div"), ghost = document.createElement("div"), seen = box.firstElementChild && box.offsetParent && !document.hidden;
-        next.className = `show ${side}`;
-        next.innerHTML = html;
-        if (seen) ghost.append(...box.childNodes);
-        box.replaceChildren(next);
-        if (!seen) return;
-        ghost.className = "ghost";
-        ghost.inert = true;
-        ghost.setAttribute("aria-hidden", "true");
-        box.append(ghost); // after the new content, so that every search in the page finds the new one first
-        ghost.animate([{ opacity: 1 }, { opacity: 0, transform: `translateX(${side === "right" ? -28 : side === "left" ? 28 : 0}px)` }], { duration: 220, easing: "ease-out", fill: "forwards" });
-        setTimeout(() => ghost.remove(), 240);
+    // New content takes the place of the old in one step: nothing slides, fades out or lies on top of something else
+    function swap(box, html) {
+        box.innerHTML = `<div class="show">${html}</div>`;
+        reveal(box.closest(".page").id);
     }
     function put(tab, html) {
         const box = $(`#${tab} .result`);
         box.classList.remove("busy");
-        swap(box, html, turn);
-        turn = "";
+        swap(box, html);
+    }
+    // The page before stays on the screen until the next one has its content, so there is never an empty page in between
+    let due = "", late = 0;
+    function reveal(page) {
+        if (due !== page) return;
+        due = "";
+        clearTimeout(late);
+        $$(".page").forEach(part => { part.hidden = part.id !== page; part.inert = false; });
+        if (page !== "setup") $("#setup").replaceChildren();
+        scrollTo(0, 0);
     }
     const failed = error => notice(`<span class="text_problem">${esc(error.message)}</span>` + (error.login ? ` <a href="/login?redirect-to=${encodeURIComponent(location.pathname)}">Sign in</a>` : ""));
     const bones = `<div class="notice" role="status" aria-label="Loading">${'<div class="bone"></div>'.repeat(6)}</div>`;
 
-    // Runs one request for a page; only the newest one is shown. Old content stays, dimmed, until then.
+    // Runs one request for a page; only the newest one is shown. Old content stays until then, and is dimmed only when it takes long. quiet: never dimmed.
     const newest = {};
-    async function load(tab, work) {
+    async function load(tab, work, quiet) {
         const box = $(`#${tab} .result`), button = $(`#${tab} .primary, #${tab} .title .btn`), mine = newest[tab] = {};
         button.disabled = true;
-        if ($(".block", box)) box.classList.add("busy"); else box.innerHTML = bones;
+        if (box.children.length) box.classList.toggle("busy", !quiet);
+        else setTimeout(() => { if (newest[tab] === mine && !box.children.length) box.innerHTML = bones; }, 300); // a quick answer needs no grey bars
         try {
             const show = await work();
             if (newest[tab] === mine) show();
         } catch (error) {
             if (newest[tab] === mine) put(tab, failed(error));
         } finally {
-            if (newest[tab] === mine) button.disabled = false;
+            if (newest[tab] === mine) { button.disabled = false; box.classList.remove("busy"); }
         }
     }
 
@@ -185,7 +173,6 @@
     // The document types on top: [type, count text, is it a problem]
     function draw_types(tab, types) {
         const box = $(`#${tab} .types`), buttons = $$(".type", box);
-        glide(`#${tab} .type[aria-pressed="true"]`, () => {
             if (buttons.length !== types.length || buttons.some((button, n) => button.dataset.key !== types[n][0])) { draw(box, types.map(([type, text, bad]) => `<button class="type" type="button" data-key="${type}" aria-pressed="${type === chosen[tab].type}">
         <span class="icon"><svg viewBox="0 0 24 24">${type_info(type)[2]}</svg></span><span><strong>${type_info(type)[0]}</strong><span class="small${bad ? " bad" : ""}">${text}</span></span></button>`).join("")); return; }
             types.forEach(([type, text, bad], n) => { // only the choice and the counts change: the colours fade
@@ -194,7 +181,6 @@
                 small.textContent = text;
                 small.classList.toggle("bad", !!bad);
             });
-        });
     }
     // The buttons that narrow a list: [key, label, count, colour]
     const draw_side = (tab, items) => draw($(`#${tab} .chips`), items.filter(([key, , count]) => !key || count || key === chosen[tab].key).map(([key, label, count, css]) => `<button class="pick_chip" type="button" data-key="${esc(key)}" aria-pressed="${key === chosen[tab].key}">
@@ -314,11 +300,15 @@
         return rows;
     }
 
-    const load_history = () => load("history", async () => {
-        history_data = await call("history", { ...Object.fromEntries(new FormData($("#history form"))), document_type: chosen.history.type === "All" ? "" : chosen.history.type });
-        mark_earlier(history_data.rows);
-        return show_history;
-    });
+    // What was loaded before is kept, so that a doctype opens at once the second time. Tally's side is asked again behind it.
+    const kept = {}, history_args = () => ({ ...Object.fromEntries(new FormData($("#history form"))), document_type: chosen.history.type === "All" ? "" : chosen.history.type });
+    const load_history = quiet => load("history", async () => {
+        const args = history_args(), key = JSON.stringify(args), fresh = await call("history", args), text = JSON.stringify(fresh), same = quiet === true && kept[key]?.text === text;
+        if (same) return () => {}; // it is on the screen already
+        mark_earlier(fresh.rows);
+        kept[key] = { text, data: fresh };
+        return () => { history_data = fresh; show_history(); };
+    }, quiet === true);
 
     function show_history() {
         const state = chosen.history, rows = history_data?.rows || [], types = history_data?.types || {}, docs = group_by(rows, row => row.doctype + "/" + row.name);
@@ -330,7 +320,7 @@
         }));
         const count = action => rows.filter(row => row.action === action).length;
         draw_side("history", [["", "All", history_data?.rows && rows.length], ...Object.entries(ACTIONS).map(([key, [label, css]]) => [key, key === "note" ? "Notes" : label, history_data?.rows && count(key), css])]);
-        if (!history_data?.rows) { if (history_data) $("#history .result").classList.add("busy"); return; }
+        if (!history_data) return;
         $("#history .when").textContent = history_data.kept_days ? `Activity is kept for ${history_data.kept_days} days` : "";
         if (!rows.length) return put("history", notice(state.type === "All" ? "No activity on these dates." : `Nothing happened to ${type_info(state.type)[0].toLowerCase()} on these dates.`));
 
@@ -438,7 +428,7 @@
         [attention, today_rows] = await Promise.all([call("attention").then(reply => reply.rows), call("history", { from_date: date, to_date: date })]);
         mark_earlier(today_rows.rows);
         return () => { show_overview(); show_attention(); };
-    });
+    }, true);
 
     const task_button = task => {
         const button = (label, what = "send") => `<button class="btn" type="button" data-do="${what}" data-type="${esc(task.doctype)}" data-name="${esc(task.name)}" data-log="${esc(task.log)}">${label}</button>`;
@@ -567,12 +557,6 @@
     }
     alert_box.addEventListener("click", event => { if (event.target.closest("a")) open_bell(false); });
 
-    // New content comes from the side of the box that was clicked
-    const side_of = (tab, type) => {
-        const keys = $$(`#${tab} .type`).map(button => button.dataset.key), step = keys.indexOf(type) - keys.indexOf(chosen[tab].type);
-        return step > 0 ? "right" : step < 0 ? "left" : "";
-    };
-
     // ---------------------------------------------------------------- Page
     const opened = {}, SHOW = { reconcile: show_reconcile, history: show_history }, LIST = { reconcile: list_reconcile, history: list_history };
     const DASHBOARD = ["overview", "reconcile", "history", "companies"];
@@ -598,20 +582,26 @@
         current = tab;
         const own_group = $(`.side [data-tab="${MENU[tab] || tab}"]`)?.closest(".fold")?.previousElementSibling;
         $$(".side [data-group]").forEach(button => { if (button !== own_group) open_group(button, false); });
-        glide('.side [aria-current="page"]', () => $$(".side [data-tab]").forEach(entry => {
+        $$(".side [data-tab]").forEach(entry => {
             const mine = entry.dataset.tab === (MENU[tab] || tab), button = entry.closest(".fold")?.previousElementSibling;
             if (mine) entry.setAttribute("aria-current", "page"); else entry.removeAttribute("aria-current");
             if (mine && button) open_group(button, true);
-        }));
+        });
         const page = DASHBOARD.includes(tab) ? tab : extra[tab] ? "extra" : "setup";
-        $$(".page").forEach(part => { part.hidden = part.id !== page; }); // showing it plays the fade again
+        const box = DASHBOARD.includes(tab) ? $(`#${page} .result`) : $("#" + page);
+        due = page;
+        clearTimeout(late);
+        if (DASHBOARD.includes(tab) && box.children.length) reveal(page);
+        else {
+            $$(".page").forEach(part => { part.inert = !part.hidden; });
+            late = setTimeout(() => { if (due === page) { box.innerHTML = bones; reveal(page); } }, 400);
+        }
         crumbs();
     }
 
     function open_tab(tab) {
         if (tab === current) return;
         mark(tab);
-        scrollTo(0, 0);
         if (!DASHBOARD.includes(tab)) return;
         remember();
         if (opened[tab] && tab !== "overview") return;
@@ -620,19 +610,14 @@
         if (tab === "history") load_history();
         if (tab === "reconcile" && companies) load_reconcile();
     }
-    let extra_depth = 0;
     async function open_extra(tab, parts) {
-        const same = current === tab, box = $("#extra"), mine = newest.extra = {}, side = !same ? "" : parts.length > extra_depth ? "right" : parts.length < extra_depth ? "left" : "";
-        extra_depth = parts.length;
+        const box = $("#extra"), mine = newest.extra = {};
         open_tab(tab);
         if (tab === "document") crumbs([parts[1]]);
-        if (!same) box.replaceChildren();
-        const wait = setTimeout(() => { if (newest.extra === mine && !box.children.length) box.innerHTML = bones; }, 180); // a quick answer needs no grey bars
         let html;
         try { html = await extra[tab](parts); } catch (error) { html = failed(error); }
-        clearTimeout(wait);
         if (newest.extra !== mine || html == null) return;
-        swap(box, html, side);
+        swap(box, html);
         box.dispatchEvent(new CustomEvent("drawn", { detail: tab }));
     }
 
@@ -653,11 +638,12 @@
         open_tab(DASHBOARD.includes(tab) ? tab : "overview");
     }
     function choose_type(tab, type) {
-        turn = side_of(tab, type);
         Object.assign(chosen[tab], { type, key: "", search: "", company: "" });
-        if (tab === "history" && history_data) history_data = { ...history_data, rows: null }; // these were of the other type
-        SHOW[tab]();
-        if (tab === "history" && opened.history) load_history();
+        if (tab === "reconcile") return show_reconcile();
+        const old = kept[JSON.stringify(history_args())];
+        if (old) { history_data = old.data; show_history(); }
+        else $$("#history .type").forEach(button => button.setAttribute("aria-pressed", button.dataset.key === type)); // the list follows with the answer
+        if (opened.history) load_history(!!old);
     }
 
     // Mobile only: the closed filter bar says what is chosen
@@ -690,11 +676,8 @@
             remember();
         } else if (view) {
             chosen.history.view = view.dataset.view;
-            turn = view.dataset.view === "date" ? "right" : "left";
-            glide('.switch [aria-pressed="true"]', () => $$("[data-view]").forEach(button => button.setAttribute("aria-pressed", button === view)));
+            $$("[data-view]").forEach(button => button.setAttribute("aria-pressed", button === view));
             list_history();
-            $("#history .list").animate([{ opacity: 0, transform: `translateX(${turn === "right" ? 28 : -28}px)` }, { opacity: 1, transform: "none" }], { duration: 300, easing: "cubic-bezier(.22, .8, .3, 1)" });
-            turn = "";
         } else if (head) {
             const open = head.getAttribute("aria-expanded") !== "true";
             head.setAttribute("aria-expanded", open);
@@ -804,7 +787,6 @@
         current = "";
         show_history();
         show_reconcile();
-        $("#reconcile .result").innerHTML = bones;
         route();
         if (current !== "overview") load_overview(); // for the count in the menu
         await load_companies();
@@ -813,7 +795,7 @@
     const link_first = () => notice(about.manager ? 'No company is linked to Tally yet. <a href="#connection">Open Setup</a> to connect Tally and link your companies.' : "No company is linked to Tally yet. Ask your SyncGenie Manager.");
     // The companies to choose from in Reconciliation
     function fill_companies() {
-        if (!companies) { $("#reconcile .result").innerHTML = $("#companies .result").innerHTML; return; }
+        if (!companies) return put("reconcile", $("#companies .result").innerHTML);
         const linked = companies.linked.flatMap(row => row.erpnext.map(name => ({ name, open: row.state === "open" })));
         linked.sort((a, b) => b.open - a.open);
         $("#reconcile select").innerHTML = linked.map(({ name, open }) =>

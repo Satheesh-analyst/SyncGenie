@@ -16,23 +16,26 @@
     ["sync_invoices", "Sales invoices and credit notes", "With the figures confirmed in the Sync popup. Cancelled or deleted in ERPNext: done in Tally too", "With the Sync button", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>', "invoices"]];
 
   /* ---------------------------------------------------------------- frame */
-  let at = null; // the address that is on the screen: a deeper page comes from the right, the way back from the left, the same page stands still
+  let at = ""; // the address on the screen: only another one starts at the top
+  const STALE = {}; // an answer that came after the user went on to another page: it is not shown
   const page = (id, html) => {
-    const here = location.hash, deep = h => h.split("/").length, side = at === null ? "" : here === at ? "still" : deep(here) > deep(at) ? "right" : deep(here) < deep(at) ? "left" : "";
-    at = here;
-    if (side === "still") $("#setup").innerHTML = `<div class="show still">${html}</div>`; else window.Tally.swap($("#setup"), html, side);
+    const now = location.hash.slice(1).replace("documents/new", "customize").replace("documents", "doctypes").split("/")[0]; // also the addresses of earlier versions
+    if (now !== id && !(id === "doctypes" && now === "customize")) throw STALE;
+    const top = at === location.hash ? scrollY : 0;
+    at = location.hash;
+    window.Tally.swap($("#setup"), html);
+    scrollTo(0, top);
   };
   const head = (t, p, right = "") => `<div class="title"><div><h2>${t}</h2><p>${p}</p></div><div class="row">${right}</div></div>`;
   const reload = async () => { D = await api("bootstrap"); };
   const SCREENS = { doctypes: arg => !arg ? doctypes() : BUILT_PAGES[arg] ? builtInPage(arg) : editor(arg), customize: arg => arg === "new" ? chooser() : customize(), connection: () => connection(), links: () => companies(), ledgers: () => ledgers(), settings: () => settings(), check: () => systemCheck(), guide: arg => guide(arg) };
 
-  let skip = false, waiting = 0;
+  let skip = false;
   window.TallySetup = {
     has: tab => Object.hasOwn(SCREENS, tab),
     async open(tab, arg) {
       M = null; dirty = false;
-      const mine = waiting = setTimeout(() => { if (mine === waiting && !$("#setup").children.length) $("#setup").innerHTML = window.Tally.bones; }, 180); // a quick answer needs no grey bars
-      try { if (!D) await reload(); await SCREENS[tab](arg); } catch (e) { page(tab, `<div class="note bad">${esc(e.message)}</div>`); }
+      try { if (!D) await reload(); await SCREENS[tab](arg); } catch (e) { if (e !== STALE && location.hash.startsWith("#" + tab)) page(tab, `<div class="note bad">${esc(e.message)}</div>`); }
     },
     places() { // what the search finds besides the pages
       const gear = '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.600 5.600l2.100 2.100M16.300 16.300l2.100 2.100M18.400 5.600l-2.100 2.100M7.700 16.300l-2.100 2.100"/>';
@@ -44,7 +47,7 @@
       at("#connection", "Setup > Connection", [["Tally address", "url port 9000 ip"], ["Download Tailscale", "vpn install network"], ["Where Tally runs", "cloud local"]]);
       at("#settings", "Setup > Settings", [["Live sync on or off", "pause"], ["Wait for Tally (seconds)", "timeout"], ["Tally version", "older"], ["Round off ledger", ""], ["Default godown", "warehouse"], ["Discount ledger", ""], ["Try again every 10 minutes", "retry failed"], ["Tell the person who saved the document", "notify message"], ["Keep activity (days)", "history log"]]);
     },
-    leave() { M = null; dirty = false; at = null; clearTimeout(waiting); $("#setup").innerHTML = ""; },
+    leave() { M = null; dirty = false; at = ""; },
     may_leave(event) {
       if (skip) { skip = false; return false; }
       if (!dirty) return true;
@@ -580,7 +583,7 @@
   async function run(fn, el) {
     const busy = el?.matches?.("button.btn") ? el : null;
     if (busy) busy.disabled = true;
-    try { await fn(el); } catch (e) { toast(e.message, true); } finally { if (busy?.isConnected) busy.disabled = false; }
+    try { await fn(el); } catch (e) { if (e !== STALE) toast(e.message, true); } finally { if (busy?.isConnected) busy.disabled = false; }
   }
   document.addEventListener("click", e => { if (swallow) { swallow = false; return; } const el = e.target.closest("[data-act]"); if (el && !e.target.closest("input,select") && !el.disabled) run(act[el.dataset.act], el); });
   document.addEventListener("change", e => { const el = e.target.closest("[data-ch]"); if (el) run(change[el.dataset.ch], el); });

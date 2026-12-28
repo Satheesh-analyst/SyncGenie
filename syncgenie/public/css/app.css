@@ -11,6 +11,7 @@
 
 /* Basics */
 * { box-sizing: border-box; }
+html { overflow-y: scroll; } /* always a scrollbar: a short page does not make everything jump to the side */
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 Inter, "Segoe UI", system-ui, -apple-system, sans-serif; -webkit-font-smoothing: antialiased; }
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -82,11 +83,10 @@ main { padding: 22px 24px 64px; min-width: 0; max-width: 1400px; margin: 0 auto;
 .title h2 { font-size: 20px; font-weight: 600; letter-spacing: -.3px; line-height: 1.25; }
 .title p { color: var(--muted); }
 .title .when { margin-left: auto; font-size: 13px; color: var(--muted); }
-.types { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-.type { flex: 1 1 160px; max-width: 250px; display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 0; border-radius: var(--radius); background: none; text-align: left; transition: color var(--ease), transform var(--ease); }
+.types { display: grid; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); gap: 8px; margin-bottom: 16px; }
+.type { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border: 0; border-radius: var(--radius); background: none; text-align: left; transition: color var(--ease); }
 .type::after { content: ""; position: absolute; inset: 0; z-index: -2; border: 1px solid var(--line); border-radius: inherit; background: var(--panel); box-shadow: var(--shadow); transition: border-color var(--ease); }
 .type:hover::after { border-color: #c9a6fb; }
-.type:active { transform: scale(.98); }
 .type .icon { padding: 6px; border-radius: 8px; background: var(--accent-soft); color: var(--accent); line-height: 0; transition: background var(--ease), color var(--ease); }
 .type strong { display: block; font-weight: 600; line-height: 1.3; }
 .type .small { display: block; transition: color var(--ease); }
@@ -169,22 +169,17 @@ tbody tr:hover { background: #fbf9ff; }
 .notice { padding: 20px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
 .line { margin-bottom: 14px; color: var(--muted); }
 .text_problem { color: var(--problem); font-weight: 600; }
-.result { transition: opacity .25s ease; }
-.result.busy { opacity: .55; pointer-events: none; transition-delay: .12s; }
-.show { animation: show .3s cubic-bezier(.22, .8, .3, 1); }
-@keyframes from_right { from { opacity: 0; transform: translateX(28px); } }
-@keyframes from_left { from { opacity: 0; transform: translateX(-28px); } }
-.show.right { animation: from_right .34s cubic-bezier(.22, .8, .3, 1); } .show.left { animation: from_left .34s cubic-bezier(.22, .8, .3, 1); } .show.still { animation: none; }
-/* the old content, on its way out behind the new */
-.result, #extra, #setup { position: relative; } .ghost { position: absolute; inset: 0 0 auto; pointer-events: none; }
+.result { transition: opacity .2s ease; }
+.result.busy { opacity: .6; pointer-events: none; transition-delay: .4s; }
 .page { overflow-x: clip; overflow-clip-margin: 24px; }
 
 /* The highlight of the chosen box. It lies behind the text and slides to the next box: glide() in the script */
 .side, .types, .switch { isolation: isolate; }
 .group, .item, .type, .switch button { position: relative; }
-.side [aria-current="page"]::before, .type[aria-pressed="true"]::before, .switch button[aria-pressed="true"]::before { content: ""; position: absolute; z-index: -1; top: 0; left: 0; width: 100%; height: 100%; border-radius: inherit; background: #e9dcff; }
-.type[aria-pressed="true"]::before { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.switch button[aria-pressed="true"]::before { background: var(--panel); box-shadow: 0 1px 3px rgba(15, 10, 40, .16); }
+.side [data-tab]::before, .type::before, .switch button::before { content: ""; opacity: 0; transition: opacity .16s ease; position: absolute; z-index: -1; top: 0; left: 0; width: 100%; height: 100%; border-radius: inherit; background: #e9dcff; }
+.side [aria-current="page"]::before, .type[aria-pressed="true"]::before, .switch button[aria-pressed="true"]::before { opacity: 1; }
+.type::before { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.switch button::before { background: var(--panel); box-shadow: 0 1px 3px rgba(15, 10, 40, .16); }
 
 /* Bell with the failed documents */
 .alerts { position: relative; flex: none; }
@@ -369,7 +364,7 @@ label.f { display: block; } label.f > span { display: block; font-size: 14px; fo
     .savebar { left: 0; padding: 10px 14px; } .slot { grid-template-columns: minmax(0, 1fr); gap: 4px; }
     .title .row { margin-left: 0; } .li { flex-wrap: wrap; } .li .grow { flex-basis: calc(100% - 60px); }
 }
-/* The short slides and fades always play, also where Windows has animation effects off. Only the shaking and pulsing stop there. */
+/* Where Windows has animation effects off, the shaking and pulsing stop */
 @media (prefers-reduced-motion: reduce) { .bell.ring svg, .bone { animation: none; } }
 
 /* tick list under a switch: which companies get new items */
