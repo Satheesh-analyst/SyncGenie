@@ -348,6 +348,10 @@ OPS = {">=": lambda a, b: a is not None and str(a) >= str(b), "=": lambda a, b: 
 
 def get_all(dt, filters=None, fields=None, pluck=None, order_by=None, limit=None, start=0, distinct=False, limit_page_length=None):
     limit = limit or limit_page_length
+    if isinstance(filters, list):  # [[field, operator, value], ...]: one field may come twice
+        for k, op, v in filters[1:]: get_meta(dt).by[k]
+        k, op, v = filters[0]; rest = filters[1:]
+        return [r for r in get_all(dt, {k: [op, v]}, fields=[f for f, _o, _v in filters], limit=0) if all(OPS[o](r.get(f), x) for f, o, x in rest)]
     meta, rows = get_meta(dt), DB.get(dt, {}).values()
     if dt == "DocType": rows = [{"name": k, "custom": 0, **v} for k, v in SCHEMA.items()]
     if dt == "Dynamic Link": rows = [{**l, "parent": a["name"], "parenttype": t} for t in ("Address", "Contact") for a in DB.get(t, {}).values() for l in a["links"]]
@@ -609,6 +613,12 @@ def demo():
         bank_entry(f"PAY-26-{n:05}", kind, party, amount, ref, today, send=n != 4)
     for l in next(v for k, v in TALLY.books[T1]["vouchers"].items() if k.endswith("PAY-26-00002"))["el"].findall("ALLLEDGERENTRIES.LIST"): l.find("AMOUNT").text = l.findtext("AMOUNT").replace("16800", "16000")
     by_hand(TALLY.books[T1], "77001", "Payment", "12", today.replace("-", ""), {"HDFC Bank": 236, "Bank Charges": -236})
+    # earlier months, for the figures under Billing
+    first = datetime.date.today().replace(day=1)
+    for back, much in enumerate((41, 38, 52, 29, 33, 18), 1):
+        date = first
+        for _n in range(back): date = (date - datetime.timedelta(days=1)).replace(day=1)
+        for n in range(much): new("SyncGenie Activity", name=f"old-{back}-{n}", time=f"{date.isoformat()} 10:{n:02d}:00", action="created", document_type="Sales Invoice", document=f"SINV-OLD-{back}{n:03}", user="Meena R", tally_company=T1, message="Voucher created.").store()
     LIVE = True
 
 

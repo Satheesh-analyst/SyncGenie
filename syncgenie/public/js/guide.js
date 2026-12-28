@@ -1,9 +1,9 @@
-/* SyncGenie: the text of the setup guide. Shown on the Setup guide page, beside the first setup, and printed.
+/* SyncGenie: the text of the setup guide. Shown on the Setup guide page, and printed.
    dev/guide_md.js writes the same text to docs/SETUP_GUIDE.md. **bold** and [text](address) work.
    {server_ip} = this ERPNext server's Tailscale address, {tally_ip} = the address in Settings. */
 (typeof window === "undefined" ? globalThis : window).TallyGuide = {
   intro: "How to connect ERPNext to TallyPrime, from start to finish. Most of it is done once, by the person who looks after your computers. Allow about 30 minutes.",
-  // The first question of the setup. The answer decides which parts are shown.
+  // The answer decides which parts are shown.
   places: [
     { key: "Same network", title: "On a computer in our office, in the same network as ERPNext", text: "ERPNext runs on a server in the same office. They connect directly.", hint: "http://192.168.1.20:9000", address: "The network address of the Tally computer, for example 192.168.1.20, and the port, usually 9000." },
     { key: "Another place", title: "On a computer in our office, and ERPNext is somewhere else", text: "For example, ERPNext is on a cloud server. The most common case. They connect with Tailscale, a private network.", hint: "http://100.64.0.5:9000", address: "The Tailscale address of the Tally computer. It starts with 100. The port is usually 9000." },

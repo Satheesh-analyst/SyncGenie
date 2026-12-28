@@ -127,11 +127,26 @@
     }
     let turn = ""; // the side the next content comes from: right, left or none
 
-    // Puts new content in a page with a short fade
+    // New content comes in while the old content goes out to the other side
+    function swap(box, html, side = "") {
+        $$(":scope > .ghost", box).forEach(old => old.remove());
+        const next = document.createElement("div"), ghost = document.createElement("div"), seen = box.firstElementChild && box.offsetParent && !document.hidden;
+        next.className = `show ${side}`;
+        next.innerHTML = html;
+        if (seen) ghost.append(...box.childNodes);
+        box.replaceChildren(next);
+        if (!seen) return;
+        ghost.className = "ghost";
+        ghost.inert = true;
+        ghost.setAttribute("aria-hidden", "true");
+        box.append(ghost); // after the new content, so that every search in the page finds the new one first
+        ghost.animate([{ opacity: 1 }, { opacity: 0, transform: `translateX(${side === "right" ? -28 : side === "left" ? 28 : 0}px)` }], { duration: 220, easing: "ease-out", fill: "forwards" });
+        setTimeout(() => ghost.remove(), 240);
+    }
     function put(tab, html) {
         const box = $(`#${tab} .result`);
         box.classList.remove("busy");
-        box.innerHTML = `<div class="show ${turn}">${html}</div>`;
+        swap(box, html, turn);
         turn = "";
     }
     const failed = error => notice(`<span class="text_problem">${esc(error.message)}</span>` + (error.login ? ` <a href="/login?redirect-to=${encodeURIComponent(location.pathname)}">Sign in</a>` : ""));
@@ -201,7 +216,7 @@
         }
         companies_time = now();
         const open = companies.linked.filter(row => row.state === "open").length;
-        $(".tally").innerHTML = companies.error ? '<span class="dot problem"></span><span>Tally did not answer</span>'
+        $(".tally").innerHTML = !about.ready ? '<span class="dot"></span><span>Tally not connected yet</span>' : companies.error ? '<span class="dot problem"></span><span>Tally did not answer</span>'
             : `<span class="dot ok"></span><span>Tally connected, ${open} of ${companies.linked.length} companies up</span>`;
         show_overview();
         return show_companies;
@@ -210,7 +225,7 @@
     function show_companies() {
         const c = companies, list = names => names.map(name => `<div>${esc(name)}</div>`).join(""), up = c.linked.filter(row => row.state === "open").length;
         put("companies", (c.error ? `<div class="line">${notice(`<span class="text_problem">Tally did not answer.</span> ${esc(c.error)}`)}</div>` : "") +
-            stats([["Tally", c.error ? "No answer" : "Connected", `Checked ${companies_time}`, c.error ? "text_problem" : ""], ["Up", up, `of ${c.linked.length} linked companies`],
+            stats([["Tally", !about.ready ? "Not connected" : c.error ? "No answer" : "Connected", `Checked ${companies_time}`, c.error ? "text_problem" : ""], ["Up", up, `of ${c.linked.length} linked companies`],
                 ["Not up", c.linked.length - up, "Open them in Tally to sync"], ["Waiting to be sent", c.waiting, "Sent every 10 minutes"]]) +
             block("linked", "Linked companies", c.linked.length, "", "", table([["ERPNext company", "name"], ["Company in Tally"], ["Status"]], c.linked.map(row =>
                 [list(row.erpnext) || '<span class="small">Not in ERPNext</span>', list(row.open.length ? row.open : [row.tally]), badge(...STATES[row.state])]))) +
@@ -225,7 +240,7 @@
     const type_of = row => row.mapped ? row.type : /credit/i.test(row.type) ? "Credit Note" : "Sales Invoice";
     const value = (amount, below, bad) => (amount == null ? "" : `<div class="amount${bad ? " bad" : ""}">${money(amount)}</div>`) + `<div class="small">${below}</div>`;
 
-    const load_reconcile = () => load("reconcile", async () => {
+    const load_reconcile = () => companies && !companies.linked.length ? put("reconcile", link_first()) : load("reconcile", async () => {
         compared = await call("reconcile", Object.fromEntries(new FormData($("#reconcile form"))));
         compared_time = now();
         return show_reconcile;
@@ -435,8 +450,8 @@
         const mine = attention.filter(task => task.state !== "waiting").length, c = companies, up = c ? c.linked.filter(row => row.state === "open").length : 0;
         const sent = today_rows.rows.filter(row => row.action === "created" && is_invoice(row.doctype)), worth = sent.reduce((sum, row) => sum + (row.doctype === "Credit Note" ? -1 : 1) * (row.amount || 0), 0);
         const some = all_tasks ? attention : attention.slice(0, 8), latest_rows = today_rows.rows.slice(0, 8);
-        put("overview", (about.live ? "" : `<div class="banner"><div><strong>Live sync is paused.</strong> Nothing goes to Tally. What you save now is sent when it is on again.</div>${about.manager ? '<button class="btn" type="button" data-do="resume">Switch on</button>' : ""}</div>`) +
-            stats([["Tally", !c ? "Checking..." : c.error ? "No answer" : "Connected", companies_time ? `Checked ${companies_time}` : "&nbsp;", c?.error ? "text_problem" : ""],
+        put("overview", (!about.ready ? `<div class="banner"><div><strong>Tally is not connected yet.</strong> ${about.manager ? "Everything is under Setup. Do it when you are ready: nothing is sent until then." : "Ask your SyncGenie Manager to connect it."}</div>${about.manager ? '<a class="btn" href="#connection">Open Setup</a>' : ""}</div>` : about.live ? "" : `<div class="banner"><div><strong>Live sync is paused.</strong> Nothing goes to Tally. What you save now is sent when it is on again.</div>${about.manager ? '<button class="btn" type="button" data-do="resume">Switch on</button>' : ""}</div>`) +
+            stats([["Tally", !about.ready ? "Not connected" : !c ? "Checking..." : c.error ? "No answer" : "Connected", companies_time ? `Checked ${companies_time}` : "&nbsp;", c?.error ? "text_problem" : ""],
                 ["Companies up", c ? `${up} of ${c.linked.length}` : "...", c && up < c.linked.length ? "Open the others in Tally to sync" : "Linked companies"],
                 ["Needs attention", mine, attention.length > mine ? `${attention.length - mine} more waiting for Tally` : mine ? "Not in Tally yet" : "Nothing open", mine ? "text_problem" : ""],
                 ["Sent today", many(sent.length, "voucher"), sent.length ? `Worth ${money(worth)}, credit notes taken off` : "Invoices and credit notes"]]) +
@@ -605,15 +620,19 @@
         if (tab === "history") load_history();
         if (tab === "reconcile" && companies) load_reconcile();
     }
+    let extra_depth = 0;
     async function open_extra(tab, parts) {
-        const same = current === tab, box = $("#extra"), mine = newest.extra = {};
+        const same = current === tab, box = $("#extra"), mine = newest.extra = {}, side = !same ? "" : parts.length > extra_depth ? "right" : parts.length < extra_depth ? "left" : "";
+        extra_depth = parts.length;
         open_tab(tab);
         if (tab === "document") crumbs([parts[1]]);
-        if (!same) box.innerHTML = bones;
+        if (!same) box.replaceChildren();
+        const wait = setTimeout(() => { if (newest.extra === mine && !box.children.length) box.innerHTML = bones; }, 180); // a quick answer needs no grey bars
         let html;
         try { html = await extra[tab](parts); } catch (error) { html = failed(error); }
+        clearTimeout(wait);
         if (newest.extra !== mine || html == null) return;
-        box.innerHTML = `<div class="show">${html}</div>`;
+        swap(box, html, side);
         box.dispatchEvent(new CustomEvent("drawn", { detail: tab }));
     }
 
@@ -625,7 +644,6 @@
         close_panel();
         drawer(false);
         open_me(false);
-        if (window.TallySetup && !about.ready) return TallySetup.wizard();
         if (Object.hasOwn(extra, tab) && $(`.side [data-tab="${MENU[tab] || tab}"]`)) { window.TallySetup?.leave(); return open_extra(tab, parts); }
         newest.extra = null;
         if (window.TallySetup && TallySetup.has(tab)) { open_tab(tab); return TallySetup.open(tab, wanted); }
@@ -675,6 +693,8 @@
             turn = view.dataset.view === "date" ? "right" : "left";
             glide('.switch [aria-pressed="true"]', () => $$("[data-view]").forEach(button => button.setAttribute("aria-pressed", button === view)));
             list_history();
+            $("#history .list").animate([{ opacity: 0, transform: `translateX(${turn === "right" ? 28 : -28}px)` }, { opacity: 1, transform: "none" }], { duration: 300, easing: "cubic-bezier(.22, .8, .3, 1)" });
+            turn = "";
         } else if (head) {
             const open = head.getAttribute("aria-expanded") !== "true";
             head.setAttribute("aria-expanded", open);
@@ -722,7 +742,7 @@
     const places = []; // [title, where, address, words, icon]; setup.js adds its own
     const PAGE_ICON = '<path d="M5 12h13M13 6l6 6-6 6"/>';
     function find() {
-        if ($("dialog[open]") || document.body.classList.contains("wizard") || !about.ready) return;
+        if ($("dialog[open]")) return;
         const box = Object.assign(document.createElement("dialog"), { className: "palette" });
         box.setAttribute("aria-label", "Search");
         box.innerHTML = '<input type="search" placeholder="Search a document, customer, page or setting" aria-label="Search" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="hits"><div class="hits" id="hits" role="listbox"></div>';
@@ -768,12 +788,11 @@
     addEventListener("keydown", event => { if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") { event.preventDefault(); find(); } });
 
     // What the other files use
-    window.Tally = { $, $$, esc, api, server, toast, ask, panel, close_panel, pretty_xml, when, day, clock, iso, money, many, mark, badge, ARROW, block, stats, table, notice, link, bones, failed, save_csv, crumbs, extra, places, DO, route: () => route(),
-        address: type => type_info(type)[1], icon: type => type_info(type)[2], about: () => about, companies: () => companies, restart: () => start() };
+    window.Tally = { $, $$, esc, api, server, toast, ask, panel, close_panel, pretty_xml, when, day, clock, iso, money, many, mark, badge, ARROW, block, stats, table, notice, link, bones, swap, failed, save_csv, crumbs, extra, places, DO, route: () => route(),
+        address: type => type_info(type)[1], icon: type => type_info(type)[2], about: () => about, companies: () => companies, refresh: async () => { await load_companies(); fill_companies(); } };
     window.TallySetup?.places();
 
     async function start() {
-        document.body.classList.remove("wizard");
         try {
             about = await api("start");
         } catch (error) {
@@ -782,13 +801,6 @@
             return;
         }
         draw_me();
-        if (!about.ready) {
-            if (window.TallySetup) return route();
-            mark("overview");
-            put("overview", notice("SyncGenie is not set up yet. Ask your SyncGenie Manager to finish the setup."));
-            $(".tally").innerHTML = '<span class="dot"></span><span>Not set up yet</span>';
-            return;
-        }
         current = "";
         show_history();
         show_reconcile();
@@ -796,13 +808,18 @@
         route();
         if (current !== "overview") load_overview(); // for the count in the menu
         await load_companies();
+        fill_companies();
+    }
+    const link_first = () => notice(about.manager ? 'No company is linked to Tally yet. <a href="#connection">Open Setup</a> to connect Tally and link your companies.' : "No company is linked to Tally yet. Ask your SyncGenie Manager.");
+    // The companies to choose from in Reconciliation
+    function fill_companies() {
         if (!companies) { $("#reconcile .result").innerHTML = $("#companies .result").innerHTML; return; }
         const linked = companies.linked.flatMap(row => row.erpnext.map(name => ({ name, open: row.state === "open" })));
         linked.sort((a, b) => b.open - a.open);
         $("#reconcile select").innerHTML = linked.map(({ name, open }) =>
             `<option value="${esc(name)}">${esc(name)}${open || companies.error ? "" : " (not up in Tally)"}</option>`).join("");
         filter_text("reconcile");
-        if (!linked.length) put("reconcile", notice("No ERPNext company is linked to Tally."));
+        if (!linked.length) put("reconcile", link_first());
         else if (opened.reconcile) load_reconcile();
     }
     addEventListener("hashchange", event => { if (!window.TallySetup || TallySetup.may_leave(event)) route(); });

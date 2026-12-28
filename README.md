@@ -20,7 +20,7 @@ Tally is a trademark of Tally Solutions Pvt. Ltd. This app is not made or endors
 - The app has one icon on the desk, **SyncGenie**. Everything else is inside, each on its own page: overview, document and bank reconciliation, activity, doctypes, customize, setup, subscription, billing and about.
 - **Search** (Ctrl K) finds documents, pages and settings.
 - **Bank reconciliation** compares a bank account in ERPNext with its ledger in Tally, and matches the lines of a bank statement (Excel or CSV) with both. It only reads, and the statement is not kept.
-- **Subscription and billing** show the plans and the payments you note down yourself. No feature is locked by a plan, and no payment is taken. The plans are in `syncgenie/billing.py`.
+- **Subscription** lists the modules of the Base, High and Premium plans. **Billing** counts what was sent to Tally by itself, and shows the bills. No billing service is connected yet, so the bills are demo figures and marked so. No module is locked and nothing is charged. Plans, modules and prices are in `syncgenie/billing.py`.
 - Everything is set on screen: the Tally address, companies, ledger names, what is sent, and drag-and-drop mapping for other documents.
 
 Purchases, payments, journals, stock, orders and your own DocTypes are **Beta**: tested against a simulated Tally only, and off until you switch them on. Try each on a sample company first.
@@ -47,7 +47,7 @@ Or from the archive:
 ```bash
 cd ~/frappe-bench
 mkdir -p apps/syncgenie
-tar -xzf ~/syncgenie-3.0.0.tar.gz -C apps/syncgenie --strip-components=1
+tar -xzf ~/syncgenie-3.1.0.tar.gz -C apps/syncgenie --strip-components=1
 ./env/bin/pip install -e apps/syncgenie
 grep -qx syncgenie sites/apps.txt || printf '\nsyncgenie\n' >> sites/apps.txt
 bench build --app syncgenie
@@ -65,8 +65,9 @@ bench restart
 ### 3. Set it up
 
 1. Open the site and click **SyncGenie** on the desk, or go to `/syncgenie`.
-2. The first setup asks where your Tally runs (in the office, on your own cloud server, or at a hosting company), for its address, your companies and what to send. **Show me every step** shows how to connect for your case. The same text is in [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md).
-3. Open **System check**. It tests the app on this server and the way to Tally, and says what to do where something is wrong.
+2. The app opens at once and asks nothing. When you are ready, open **Setup > Connection**: choose where your Tally runs and enter its address. **Setup > Setup guide** has every step for your case, also in [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md).
+3. Link your companies under **Setup > Link companies**, look at what is sent under **Doctypes**, then switch on **Live sync** under **Setup > Settings**. Nothing is sent before that.
+4. Open **System check**. It tests the app on this server and the way to Tally, and says what to do where something is wrong.
 
 ## Move from the earlier app `tally_sync`
 
@@ -137,7 +138,7 @@ Set your support address in `pyproject.toml` and `syncgenie/hooks.py` (now `supp
 
 Neither command needs a bench or Tally:
 
-- `python dev/sim.py` runs the app with sample data at `http://127.0.0.1:8770/syncgenie`. Add `--setup` to start with the first setup.
+- `python dev/sim.py` runs the app with sample data at `http://127.0.0.1:8770/syncgenie`. Add `--setup` to start without a connection.
 - `python dev/test_app.py` runs the tests.
 
 The Tally connector is in `syncgenie/tally/`. `engine.py`, `targets.py` and `templates.py` are for the mapped documents. The setup guide's text is in `public/js/guide.js`; `node dev/guide_md.js` writes it to `docs/`. `python dev/package.py` makes the archive.

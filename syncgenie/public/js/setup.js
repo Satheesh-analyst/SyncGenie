@@ -1,4 +1,4 @@
-/* SyncGenie: the setup screens (first setup, connection, doctypes, customize, companies, ledgers, settings, system check, guide). Managers only. */
+/* SyncGenie: the setup screens (connection, doctypes, customize, companies, ledgers, settings, system check, guide). Managers only. */
 (() => {
   "use strict";
   const { $, $$, esc, api, toast, ask } = new Proxy({}, { get: (_, key) => (...args) => window.Tally[key](...args) }); // dashboard.js is loaded after this file
@@ -16,17 +16,22 @@
     ["sync_invoices", "Sales invoices and credit notes", "With the figures confirmed in the Sync popup. Cancelled or deleted in ERPNext: done in Tally too", "With the Sync button", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>', "invoices"]];
 
   /* ---------------------------------------------------------------- frame */
-  const page = (id, html) => { document.body.classList.remove("wizard"); $("#setup").innerHTML = `<div class="show">${html}</div>`; };
+  let at = null; // the address that is on the screen: a deeper page comes from the right, the way back from the left, the same page stands still
+  const page = (id, html) => {
+    const here = location.hash, deep = h => h.split("/").length, side = at === null ? "" : here === at ? "still" : deep(here) > deep(at) ? "right" : deep(here) < deep(at) ? "left" : "";
+    at = here;
+    if (side === "still") $("#setup").innerHTML = `<div class="show still">${html}</div>`; else window.Tally.swap($("#setup"), html, side);
+  };
   const head = (t, p, right = "") => `<div class="title"><div><h2>${t}</h2><p>${p}</p></div><div class="row">${right}</div></div>`;
   const reload = async () => { D = await api("bootstrap"); };
   const SCREENS = { doctypes: arg => !arg ? doctypes() : BUILT_PAGES[arg] ? builtInPage(arg) : editor(arg), customize: arg => arg === "new" ? chooser() : customize(), connection: () => connection(), links: () => companies(), ledgers: () => ledgers(), settings: () => settings(), check: () => systemCheck(), guide: arg => guide(arg) };
 
-  let skip = false;
+  let skip = false, waiting = 0;
   window.TallySetup = {
     has: tab => Object.hasOwn(SCREENS, tab),
     async open(tab, arg) {
       M = null; dirty = false;
-      if (!$("#setup").children.length) page(tab, '<div class="notice"><div class="bone"></div><div class="bone"></div><div class="bone"></div></div>');
+      const mine = waiting = setTimeout(() => { if (mine === waiting && !$("#setup").children.length) $("#setup").innerHTML = window.Tally.bones; }, 180); // a quick answer needs no grey bars
       try { if (!D) await reload(); await SCREENS[tab](arg); } catch (e) { page(tab, `<div class="note bad">${esc(e.message)}</div>`); }
     },
     places() { // what the search finds besides the pages
@@ -39,7 +44,7 @@
       at("#connection", "Setup > Connection", [["Tally address", "url port 9000 ip"], ["Download Tailscale", "vpn install network"], ["Where Tally runs", "cloud local"]]);
       at("#settings", "Setup > Settings", [["Live sync on or off", "pause"], ["Wait for Tally (seconds)", "timeout"], ["Tally version", "older"], ["Round off ledger", ""], ["Default godown", "warehouse"], ["Discount ledger", ""], ["Try again every 10 minutes", "retry failed"], ["Tell the person who saved the document", "notify message"], ["Keep activity (days)", "history log"]]);
     },
-    leave() { M = null; dirty = false; $("#setup").innerHTML = ""; },
+    leave() { M = null; dirty = false; at = null; clearTimeout(waiting); $("#setup").innerHTML = ""; },
     may_leave(event) {
       if (skip) { skip = false; return false; }
       if (!dirty) return true;
@@ -47,60 +52,14 @@
       ask("Leave without saving?", "Your changes on this page are not saved yet.", "Leave", true).then(yes => { if (yes) { dirty = false; location.hash = to; } });
       return false;
     },
-    async wizard() {
-      window.Tally.mark("setup");
-      try { await reload(); wizard(); } catch (e) { page("", `<div class="note bad">${esc(e.message)}</div>`); }
-    },
   };
   window.addEventListener("beforeunload", e => { if (dirty) e.preventDefault(); });
 
-  /* ---------------------------------------------------------------- setup */
-  let W = { step: 1 };
-  function wizard() {
-    const s = W.step, linked = D.companies.filter(c => c.tally_company);
-    const bodies = {
-      1: () => `<p class="tagline">Real-Time Accounting. Zero Manual Effort.</p><h2>Where does your Tally run?</h2><p class="muted">The next steps depend on it. You can change it later in the setup guide.</p>
-        ${placeCards()}
-        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wPlace">Continue</button></div>`,
-      2: () => `<h2>Connect to Tally</h2><p class="muted">Open TallyPrime with its server on, then enter its address.</p>
-        <div class="card pad"><label class="f"><span>Tally address</span><input type="text" id="w-url" value="${esc(D.settings.tally_url || "http://")}" placeholder="${esc(place().hint)}"><small>${esc(place().address)}</small></label></div>
-        ${W.error ? `<div class="note bad" style="margin:16px 0 0"><strong>${esc(W.error.title)}</strong><br>${esc(W.error.message)}<br><button class="btn link" type="button" data-act="helpPart" data-part="${W.error.guide}">Show me how to fix it</button></div>` : ""}
-        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wConnect">Connect</button><button class="btn" data-act="wHelp">Show me every step</button><button class="btn" data-act="wBack">Back</button></div>`,
-      3: () => `<h2>Link your companies</h2><p class="muted">These are the companies of this ERPNext site. Choose the Tally company for each one. A company that is not linked sends nothing.</p>
-        <div class="card" id="co_rows">${companyRows()}</div>
-        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wCompanies">Continue</button><button class="btn" data-act="wBack">Back</button></div>`,
-      4: () => `<h2>Choose what to send</h2><p class="muted">You can change this at any time, and add purchases, payments and more later.</p>
-        <div class="card">${builtIn()}${itemRule()}</div>${linked.length > 1 ? `<div class="card pad">${customerRule()}</div>` : ""}
-        <div class="row" style="margin-top:22px"><button class="btn pri" data-act="wFinish">Start syncing</button><button class="btn" data-act="wBack">Back</button></div>` };
-    page("", `<div class="wiz"><ol class="steps">${["Your Tally", "Connect", "Companies", "What to send"].map((t, n) => `<li class="${n < s ? "on" : ""}" ${n + 1 === s ? 'aria-current="step"' : ""}>${n + 1}. ${t}</li>`).join("")}</ol>${bodies[s]()}</div>`);
-    document.body.classList.add("wizard");
-  }
+  /* ---------------------------------------------------------------- where Tally runs */
   const place = () => TallyGuide.places.find(p => p.key === D.settings.tally_place) || TallyGuide.places[1];
   const placeCards = () => `<div class="places" role="radiogroup" aria-label="Where does your Tally run?">${TallyGuide.places.map(p => `<label class="place"><input type="radio" name="place" value="${esc(p.key)}" data-ch="place" ${D.settings.tally_place === p.key ? "checked" : ""}><span><strong>${esc(p.title)}</strong><span class="small">${esc(p.text)}</span></span></label>`).join("")}</div>`;
   const myParts = () => TallyGuide.parts.filter(p => !p.only || p.only.includes(place().key));
-  change.place = async el => { D.settings.tally_place = el.value; if (!inWizard()) { await api("save_settings", { values: { tally_place: el.value } }); location.hash.startsWith("#guide") ? guide() : connection(); } };
-  act.wPlace = async () => {
-    if (!D.settings.tally_place) return toast("Choose where your Tally runs.", true);
-    await api("save_settings", { values: { tally_place: D.settings.tally_place } }); W.step = 2; wizard();
-  };
-  act.wHelp = () => window.Tally.panel("Connect your Tally", TallyGuide.warnings.slice(0, place().key === "Same network" ? 1 : 2).map(n => `<div class="note">${rich(n)}</div>`).join("")
-    + myParts().filter(x => ["provider", "server", "pc", "tally", "firewall"].includes(x.key)).map((x, n) => `<h3 class="part_title">${n + 1}. ${esc(x.title)}</h3><p class="muted">${esc(x.who)}</p>${partBody(x)}`).join(""));
-  act.wBack = () => { W.step--; wizard(); };
-  act.wConnect = async () => {
-    const url = $("#w-url").value.trim();
-    W.error = null;
-    await api("save_settings", { values: { tally_url: url } });
-    D.settings.tally_url = url;
-    W.error = (await api("check_everything")).connection.find(l => l.state === "bad" && l.guide !== "companies");
-    if (!W.error) { if (await checkTally()) W.step = 3; else W.error = { title: "TallyPrime", message: T.message, guide: "tally" }; }
-    wizard();
-  };
-  act.wCompanies = async () => {
-    if (!D.companies.some(c => c.enabled && c.tally_company.trim())) return toast("Link at least one company to go on.", true);
-    await saveCompanies(); W.step = 4; wizard();
-  };
-  act.wFinish = async () => { await api("save_settings", { values: { ...pickSettings(), enabled: 1 }, companies: D.companies }); dirty = false; W = { step: 1 }; history.replaceState(null, "", "#overview"); await window.Tally.restart(); toast("SyncGenie is ready"); };
-
+  change.place = async el => { D.settings.tally_place = el.value; await api("save_settings", { values: { tally_place: el.value } }); location.hash.startsWith("#guide") ? guide() : connection(); };
   /* ---------------------------------------------------------------- connection */
   let T = null;           // last connection check
   async function checkTally() {
@@ -122,21 +81,16 @@
         <small>A company that is closed in Tally gets the item after you open it.</small></fieldset>`;
   };
   const returnRule = () => `<div class="li"><div class="grow"><div class="t">Credit note starts with the values in Tally</div><div class="small">The Sync popup shows the quantity, rate, taxes and round off that the sales invoice has in Tally now. Off: the ERPNext values.</div></div>${sw("core", D.settings.return_from_tally, "Credit note starts with the values in Tally", 'data-key="return_from_tally"')}</div>`;
-  const pickSettings = () => Object.fromEntries(["sync_customers", "sync_items", "sync_invoices", "customer_companies", "items_everywhere"].map(k => [k, D.settings[k]]));
-  const inWizard = () => document.body.classList.contains("wizard");
   change.core = async el => {
     D.settings[el.dataset.key] = el.checked ? 1 : 0;
-    if (inWizard()) return;
     try { await api("save_settings", { values: { [el.dataset.key]: el.checked ? 1 : 0 } }); toast(el.checked ? "Switched on" : "Switched off"); } catch (e) { el.checked = !el.checked; throw e; }
   };
   change.itemsMany = async el => {
     const on = el.checked ? 1 : 0, before = D.companies.map(c => c.new_items);
     if (on && !D.companies.some(c => c.enabled && c.tally_company && c.new_items)) D.companies.forEach(c => { c.new_items = 1; });
     D.settings.items_everywhere = on;
-    if (!inWizard()) {
-      try { await api("save_settings", { values: { items_everywhere: on }, companies: D.companies }); toast(on ? "Switched on" : "Switched off"); }
-      catch (e) { D.settings.items_everywhere = on ? 0 : 1; D.companies.forEach((c, i) => { c.new_items = before[i]; }); el.checked = !on; throw e; }
-    }
+    try { await api("save_settings", { values: { items_everywhere: on }, companies: D.companies }); toast(on ? "Switched on" : "Switched off"); }
+    catch (e) { D.settings.items_everywhere = on ? 0 : 1; D.companies.forEach((c, i) => { c.new_items = before[i]; }); el.checked = !on; throw e; }
     $("#item_cos").hidden = !on;
     for (const box of $("#item_cos").querySelectorAll("input")) box.checked = !!D.companies.find(c => c.company === box.dataset.co).new_items;
   };
@@ -144,10 +98,9 @@
     const c = D.companies.find(x => x.company === el.dataset.co);
     c.new_items = el.checked ? 1 : 0;
     if (!D.companies.some(x => x.enabled && x.tally_company && x.new_items)) { c.new_items = 1; el.checked = true; return toast("Keep at least one company ticked, or switch this off.", true); }
-    if (inWizard()) return;
     try { await api("save_settings", { companies: D.companies }); toast("Saved"); } catch (e) { c.new_items = el.checked ? 0 : 1; el.checked = !el.checked; throw e; }
   };
-  change.coreRule = async el => { D.settings.customer_companies = el.value; if (!inWizard()) { await api("save_settings", { values: { customer_companies: el.value } }); toast("Saved"); } };
+  change.coreRule = async el => { D.settings.customer_companies = el.value; await api("save_settings", { values: { customer_companies: el.value } }); toast("Saved"); };
   const mapRow = m => `<div class="li"><a class="go" href="#doctypes/${encodeURIComponent(m.name)}">${icon(window.Tally.icon(m.document_type))}<span class="grow"><span class="t">${esc(m.title)}</span>
       <span class="muted small" style="display:block">${esc(m.document_type)} to ${esc(m.target_label)}. ${SEND[m.send_on]}</span></span></a>
       ${m.tested ? "" : '<span class="tag warn" title="Tried with a simulated Tally only. Test it on a sample company first.">Beta</span>'}
@@ -168,7 +121,7 @@
 
   /* ---------------------------------------------------------------- document types */
   const own = () => D.mappings.filter(m => !D.templates.some(t => t.key === m.template));
-  const PLAN = '<span class="tag plan">Advanced plan</span>';
+  const PLAN = '<span class="tag plan">Premium</span>';
   async function doctypes() {
     await reload();
     const groups = ["Accounting", "Stock", "Orders"], mine = own(), missing = t => !D.mappings.some(m => m.template === t.key);
@@ -202,7 +155,7 @@
     await reload();
     const mine = own(), ready = D.mappings.filter(m => !mine.includes(m));
     page("customize", head("Customize", "Send any other ERPNext doctype to Tally, also one you made yourself, or change how a ready-made one is mapped.", `${PLAN}<a class="btn pri" href="#customize/new">Add a new doctype</a>`) +
-      `<div class="note">Customizing is part of the Advanced plan. Plans are not enforced yet, so you can use it now.</div>
+      `<div class="note">Customize is a Premium module. No module is locked yet, so you can use it now.</div>
       <section class="card"><header><h2>Added by you</h2></header>${mine.length ? mine.map(mapRow).join("") : '<div class="empty_card">Nothing yet. Add a doctype, choose what it becomes in Tally, then drag its fields across.</div>'}</section>
       ${ready.length ? `<section class="card"><header><h2>Change a ready-made one</h2><span class="muted small">Its fields, conditions and timing</span></header>${ready.map(mapRow).join("")}</section>` : ""}`);
   }
@@ -465,7 +418,7 @@
   const companyRows = () => openNote() + (D.companies.length ? D.companies.map((c, i) => `<div class="li"><div class="grow" style="flex:1 1 210px"><div class="t">${esc(c.company)}</div><div class="small">${esc(c.abbr)}</div></div>
       ${companyField(c, i)}${sw("coOn", c.enabled, `Sync ${c.company}`, `data-i="${i}" ${c.tally_company ? "" : "disabled"}`)}</div>`).join("") : '<div class="empty_card">This site has no company yet. Create one in ERPNext first.</div>');
   const drawCompanies = () => { $("#co_rows").innerHTML = companyRows(); };
-  function setCompany(c, name) { c.tally_company = name; c.enabled = name ? 1 : 0; dirty = !inWizard(); }
+  function setCompany(c, name) { c.tally_company = name; c.enabled = name ? 1 : 0; dirty = true; }
   change.coPick = el => {
     const c = D.companies[el.dataset.i];
     if (el.value === OTHER) { c.typing = 1; drawCompanies(); $(`input.co[data-i="${el.dataset.i}"]`).focus(); return; }
@@ -473,15 +426,26 @@
   };
   change.coName = el => { const c = D.companies[el.dataset.i]; c.typing = 0; setCompany(c, el.value.trim()); drawCompanies(); };
   act.coRefresh = async () => { T = await api("test_connection"); drawCompanies(); if (!T.ok) toast(T.message, true); };
-  change.coOn = el => { D.companies[el.dataset.i].enabled = el.checked ? 1 : 0; dirty = !inWizard(); };
-  const saveCompanies = async () => { await api("save_settings", { companies: D.companies }); dirty = false; };
+  change.coOn = el => { D.companies[el.dataset.i].enabled = el.checked ? 1 : 0; dirty = true; };
   async function companies() {
     await reload();
     page("links", head("Link companies", "The companies of this ERPNext site, and the Tally company for each one. A company that is not linked sends nothing.") + `<div class="card" id="co_rows">${companyRows()}</div>
       <div class="savebar"><span class="grow"></span><button class="btn pri" data-act="coSave">Save</button></div>`);
-    if (!T?.ok) { T = await api("test_connection"); if ($("#co_rows")) drawCompanies(); }
+    had = linked();
+    if (T?.ok && had) return;
+    if (had) T = await api("test_connection"); else await checkTally(); // nothing is linked yet: companies with the same name are filled in, and saved with Save only
+    if ($("#co_rows")) drawCompanies();
   }
-  act.coSave = async () => { await saveCompanies(); toast("Saved"); if (!D.companies.some(c => c.enabled && c.tally_company)) await window.Tally.restart(); };
+  let had = false; // a company was linked before this page was opened
+  const linked = () => D.companies.some(c => c.enabled && c.tally_company);
+  act.coSave = async () => {
+    const first = !had && linked();
+    // The first link does not start the sync by itself: the user looks at what is sent, then switches it on
+    await api("save_settings", { companies: D.companies, ...(first ? { values: { enabled: 0 } } : {}) });
+    had = linked(); dirty = false; toast("Saved"); await fresh();
+    if (first) $("#co_rows").insertAdjacentHTML("beforebegin", `<div class="note ok">Your companies are linked. Nothing is sent yet. Look at <a href="#doctypes">what is sent</a> first, then switch on <a href="#settings">Live sync</a>.</div>`);
+  };
+  const fresh = async () => { Object.assign(window.Tally.about(), await api("start")); await window.Tally.refresh(); }; // connected or linked now: the other pages know it too
 
   /* ---------------------------------------------------------------- ledgers */
   let L = null;
@@ -529,7 +493,7 @@
   };
   change.set = el => { D.settings[el.dataset.key] = el.type === "number" ? +el.value : el.value; dirty = true; };
   change.setFlag = el => { D.settings[el.dataset.key] = el.checked ? 1 : 0; dirty = true; };
-  act.setSave = async () => { await api("save_settings", { values: D.settings }); dirty = false; toast("Saved"); };
+  act.setSave = async () => { await api("save_settings", { values: D.settings }); dirty = false; toast("Saved"); fresh(); };
   act.setCheck = async () => { await act.setSave(); location.hash = "check"; };
 
   /* ---------------------------------------------------------------- connection: the console */
@@ -566,7 +530,7 @@
   });
   act.conServer = () => told("Server address", async () => { await reload(); D.server_ip ? say(`This ERPNext server is in Tailscale. Its address is ${esc(D.server_ip)}`, "ok") : say("This server has no Tailscale address. Follow the steps for the ERPNext server, or use the same network.", "warn"); });
   act.toLinks = () => { location.hash = "links"; };
-  act.connect = async () => { const url = $("#c-url").value.trim(); await api("save_settings", { values: { tally_url: url } }); D.settings.tally_url = url; toast("Address saved"); $("#screen").scrollIntoView({ block: "center", behavior: "smooth" }); await act.conCheck(); };
+  act.connect = async () => { const url = $("#c-url").value.trim(); await api("save_settings", { values: { tally_url: url } }); D.settings.tally_url = url; toast("Address saved"); fresh(); $("#screen").scrollIntoView({ block: "center", behavior: "smooth" }); await act.conCheck(); };
 
   /* ---------------------------------------------------------------- system check */
   const SIGN = { ok: ["ok", '<path d="M5 12.500l4.500 4.500L19 7.500"/>', "In order"], bad: ["bad", '<path d="M7 7l10 10M17 7L7 17"/>', "Problem"], warn: ["warn", '<path d="M12 7v6M12 16.500v.500"/>', "Look at this"], skip: ["", '<path d="M7 12h10"/>', "Not checked"] };
@@ -606,12 +570,10 @@
   };
   act.printGuide = () => { const parts = $$(".part"), shut = parts.filter(p => !p.open); shut.forEach(p => { p.open = true; }); addEventListener("afterprint", () => shut.forEach(p => { p.open = false; }), { once: true }); print(); };
   act.guideCheck = async () => { await api("save_settings", { values: { tally_url: $("#g-url").value.trim() } }); location.hash = "check"; };
-  // During the first setup the guide opens beside it; later it is a page
   act.helpPart = el => {
-    if (el.dataset.part === "choose") { if (inWizard()) return act.wHelp(); location.hash = "guide"; return; }
+    if (el.dataset.part === "choose") { location.hash = "guide"; return; }
     const p = TallyGuide.parts.find(x => x.key === el.dataset.part);
-    if (!inWizard()) { location.hash = "guide/" + p.key; return; }
-    window.Tally.panel(p.title, `<p class="muted">${esc(p.who)}</p>${partBody({ ...p, form: false })}`);
+    location.hash = "guide/" + p.key;
   };
 
   /* ---------------------------------------------------------------- events */
