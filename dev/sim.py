@@ -1,6 +1,6 @@
 """Development only, not part of the installed app: an in-memory Frappe and a strict TallyPrime stand-in,
 so the real api.py, engine.py and screens can run without a bench.   python dev/sim.py  ->  http://127.0.0.1:8770/tally"""
-import copy, datetime, fnmatch, html, importlib, json, mimetypes, os, re, sys, threading, types, urllib.parse, uuid
+import calendar, copy, datetime, fnmatch, html, importlib, json, mimetypes, os, re, sys, threading, types, urllib.parse, uuid
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -341,7 +341,7 @@ def get_attr(path):
 
 
 def like(v, p): return fnmatch.fnmatch(str(v or "").lower(), p.lower().replace("[", "[[]").replace("%", "*"))
-OPS = {">=": lambda a, b: a is not None and str(a) >= str(b), "=": lambda a, b: (a or 0) == (b or 0) if isinstance(b, int) else a == b, "!=": lambda a, b: (a or "") != b, "in": lambda a, b: a in b, "like": like,
+OPS = {"is": lambda a, b: (a in (None, "")) == (b == "not set"), ">=": lambda a, b: a is not None and str(a) >= str(b), "=": lambda a, b: (a or 0) == (b or 0) if isinstance(b, int) else a == b, "!=": lambda a, b: (a or "") != b, "in": lambda a, b: a in b, "like": like,
        "<": lambda a, b: a is not None and str(a) < str(b) if isinstance(b, str) else (a or 0) < b,
        "between": lambda a, b: a is not None and str(b[0]) <= str(a) <= str(b[1])}
 
@@ -423,6 +423,10 @@ frappe, utils = types.ModuleType("frappe"), types.ModuleType("frappe.utils")
 utils.flt, utils.cint = flt, lambda v=0: int(flt(v))
 utils.getdate = lambda v: v if isinstance(v, datetime.date) else datetime.date.fromisoformat(str(v)[:10])
 utils.today, utils.add_days = lambda: datetime.date.today().isoformat(), lambda d, n: (utils.getdate(d) + datetime.timedelta(days=n)).isoformat()
+def add_months(d, n):
+    d = utils.getdate(d); y, m = divmod(d.year * 12 + d.month - 1 + n, 12)
+    return datetime.date(y, m + 1, min(d.day, calendar.monthrange(y, m + 1)[1])).isoformat()
+utils.add_months = add_months
 utils.now_datetime, utils.strip_html, utils.escape_html = lambda: datetime.datetime.now().isoformat(sep=" ", timespec="seconds"), lambda s: re.sub(r"<[^>]*>", "", s), lambda s: html.escape(str(s or ""))
 def throw(m, *a, **k): raise ValidationError(m)
 def whitelist(methods=None, **k):
@@ -532,6 +536,7 @@ def start(live=False):
     TALLY.names.update({"gst sales @ 18%": "GST Sales @ 18%", "hdfc bank": "HDFC Bank", "output cgst @ 9%": "Output CGST @ 9%", "output sgst @ 9%": "Output SGST @ 9%"})
     seed()
     importlib.import_module("syncgenie.install").after_install()
+    importlib.import_module("syncgenie.billing").buy("premium", "upi")  # the plan tests change it
     return f"http://127.0.0.1:{srv.server_address[1]}"
 
 
@@ -548,7 +553,7 @@ class Web(BaseHTTPRequestHandler):
             page, manager = open(f"{ROOT}/syncgenie/www/syncgenie.html", encoding="utf-8").read(), "System Manager" in frappe.get_roles()
             page = re.sub(r"{% if not manager %}(.*?){% endif %}", (lambda m: m.group(1)) if not manager else "", page, flags=re.S)
             page = re.sub(r"{% if manager %}(.*?){% endif %}", (lambda m: m.group(1)) if manager else "", page, flags=re.S)
-            return self.send(200, page.replace("{{ version }}", "dev").replace("{{ csrf_token }}", "demo").replace("{{ site }}", "demo.localhost"), "text/html")
+            return self.send(200, page.replace("{{ version }}", "dev").replace("{{ csrf_token }}", "demo").replace("{{ site }}", "demo.localhost").replace("{{ plan }}", importlib.import_module("syncgenie.settings").plan()), "text/html")
         if path == "/api/method/syncgenie.tally.dashboard.get_data":
             return self.answer(importlib.import_module("syncgenie.tally.dashboard").get_data, dict(urllib.parse.parse_qsl(query)))
         if path.startswith("/assets/syncgenie/") and ".." not in path:
@@ -644,7 +649,7 @@ if __name__ == "__main__":
     print("Simulated Tally:", url, flush=True)
     frappe.conf.tally_url = url
     s = get_doc("SyncGenie Settings"); s.tally_url = "" if "--setup" in sys.argv else url; s.save()
-    if "--setup" not in sys.argv: demo()
+    demo() if "--setup" not in sys.argv else DB["SyncGenie Payment"].clear()
     port = int(os.environ.get("PORT", 8770))
     print(f"http://127.0.0.1:{port}/syncgenie", flush=True)
     ThreadingHTTPServer(("127.0.0.1", port), Web).serve_forever()

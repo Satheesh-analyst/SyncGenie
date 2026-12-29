@@ -129,10 +129,10 @@
     await reload();
     const groups = ["Accounting", "Stock", "Orders"], mine = own(), missing = t => !D.mappings.some(m => m.template === t.key);
     const readyRow = t => `<div class="li"><span class="go">${icon(window.Tally.icon(t.document_type))}<span class="grow"><span class="t">${esc(t.title)}</span><span class="muted small" style="display:block">${esc(t.document_type)} to ${esc(cat(t.target).label)}. Not added yet</span></span></span><button class="btn" data-act="addOne" data-key="${esc(t.key)}">Add</button></div>`;
-    page("doctypes", head("Doctypes", "What goes to Tally. Open one for its settings, from basic to advanced.", `<a class="btn pri" href="#customize/new">Add a doctype</a>`) +
+    page("doctypes", head("Doctypes", "What goes to Tally. Open one for its settings, from basic to advanced.", window.Tally.allows("addons") ? `<a class="btn pri" href="#customize/new">Add a doctype</a>` : "") +
       `<section class="card"><header><h2>Built in</h2><span class="muted small">Ready to use, nothing to map</span></header>${BUILT_IN.map(([key, title, , on, path, to]) => `<div class="li"><a class="go" href="#doctypes/${to}">${icon(path)}<span class="grow"><span class="t">${title}</span><span class="muted small" style="display:block">${BUILT_PAGES[to].short}. ${on}</span></span></a>${sw("core", D.settings[key], `Send ${title}`, `data-key="${key}"`)}<a href="#doctypes/${to}" class="muted" aria-label="Settings of ${title}">${window.Tally.ARROW}</a></div>`).join("")}</section>
-      ${mine.length ? `<section class="card"><header><h2>Customised by you</h2><a href="#customize">Customize</a></header>${mine.map(mapRow).join("")}</section>` : ""}
-      ${groups.map(g => { const r = D.mappings.filter(m => m.group === g && !mine.includes(m)), more = D.templates.filter(t => missing(t) && cat(t.target).group === g); return r.length + more.length ? `<section class="card"><header><h2>${g}</h2><span class="muted small">Ready-made. Beta: try each one on a sample company first</span></header>${r.map(mapRow).join("")}${more.map(readyRow).join("")}</section>` : ""; }).join("")}`);
+      ${mine.length && window.Tally.allows("addons") ? `<section class="card"><header><h2>Customised by you</h2><a href="#customize">Customize</a></header>${mine.map(mapRow).join("")}</section>` : ""}
+      ${!window.Tally.allows("addons") ? `<section class="card"><div class="li"><div class="grow"><div class="t">Add-on doctypes</div><div class="small">Suppliers, purchases, payments, journals, stock, orders and your own doctypes are part of Premium.</div></div><a class="btn" href="#subscription">See the plans</a></div></section>` : groups.map(g => { const r = D.mappings.filter(m => m.group === g && !mine.includes(m)), more = D.templates.filter(t => missing(t) && cat(t.target).group === g); return r.length + more.length ? `<section class="card"><header><h2>${g}</h2><span class="muted small">Ready-made. Beta: try each one on a sample company first</span></header>${r.map(mapRow).join("")}${more.map(readyRow).join("")}</section>` : ""; }).join("")}`);
   }
   act.addOne = async el => { await api("quick_setup", { template: el.dataset.key }); await reload(); toast("Added, switched off. Check it, then switch it on."); location.hash = "#doctypes/" + encodeURIComponent(D.mappings.find(m => m.template === el.dataset.key).name); };
 
@@ -158,8 +158,7 @@
     await reload();
     const mine = own(), ready = D.mappings.filter(m => !mine.includes(m));
     page("customize", head("Customize", "Send any other ERPNext doctype to Tally, also one you made yourself, or change how a ready-made one is mapped.", `${PLAN}<a class="btn pri" href="#customize/new">Add a new doctype</a>`) +
-      `<div class="note">Customize is a Premium module. No module is locked yet, so you can use it now.</div>
-      <section class="card"><header><h2>Added by you</h2></header>${mine.length ? mine.map(mapRow).join("") : '<div class="empty_card">Nothing yet. Add a doctype, choose what it becomes in Tally, then drag its fields across.</div>'}</section>
+      `<section class="card"><header><h2>Added by you</h2></header>${mine.length ? mine.map(mapRow).join("") : '<div class="empty_card">Nothing yet. Add a doctype, choose what it becomes in Tally, then drag its fields across.</div>'}</section>
       ${ready.length ? `<section class="card"><header><h2>Change a ready-made one</h2><span class="muted small">Its fields, conditions and timing</span></header>${ready.map(mapRow).join("")}</section>` : ""}`);
   }
 
@@ -492,7 +491,7 @@
   }
   change.live = async el => {
     if (!el.checked && !await ask("Pause live sync?", "Nothing goes to Tally until you switch it on again. What is saved meanwhile is sent then.", "Pause", true)) { el.checked = true; return; }
-    await api("save_settings", { values: { enabled: el.checked ? 1 : 0 } }); D.settings.enabled = el.checked ? 1 : 0; window.Tally.about().live = D.settings.enabled; toast(el.checked ? "Live sync is on" : "Live sync is paused");
+    await api("save_settings", { values: { enabled: el.checked ? 1 : 0 } }); D.settings.enabled = el.checked ? 1 : 0; window.Tally.about().live = D.settings.enabled; toast(!el.checked ? "Live sync is paused" : window.Tally.about().plan ? "Live sync is on" : "Live sync is on. It starts when you choose a plan.");
   };
   change.set = el => { D.settings[el.dataset.key] = el.type === "number" ? +el.value : el.value; dirty = true; };
   change.setFlag = el => { D.settings[el.dataset.key] = el.checked ? 1 : 0; dirty = true; };

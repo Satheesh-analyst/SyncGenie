@@ -20,7 +20,18 @@ Tally is a trademark of Tally Solutions Pvt. Ltd. This app is not made or endors
 - The app has one icon on the desk, **SyncGenie**. Everything else is inside, each on its own page: overview, document and bank reconciliation, activity, doctypes, customize, setup, subscription, billing and about.
 - **Search** (Ctrl K) finds documents, pages and settings.
 - **Bank reconciliation** compares a bank account in ERPNext with its ledger in Tally, and matches the lines of a bank statement (Excel or CSV) with both. It only reads, and the statement is not kept.
-- **Subscription** lists the modules of the Base, High and Premium plans. **Billing** counts what was sent to Tally by itself, and shows the bills. No billing service is connected yet, so the bills are demo figures and marked so. No module is locked and nothing is charged. Plans, modules and prices are in `syncgenie/billing.py`.
+- **Plans**, chosen under **Subscription**. The menu, the pages and the server open only what the plan includes:
+
+  | | Economy, ₹1,999 a month | Premium, ₹4,999 a month |
+  |---|---|---|
+  | Sales invoices, credit notes, and the customers and items they need | Yes | Yes |
+  | Activity, alerts and document reconciliation | Yes | Yes |
+  | Add-on doctypes: suppliers, purchases, payments, journals, stock, orders | | Yes |
+  | Customize: your own doctypes, field mapping, conditions | | Yes |
+  | Bank reconciliation | | Yes |
+
+  Without a plan, Overview and Setup are open and nothing goes to Tally. A site that already sent to Tally with an earlier version continues on Premium, without a bill.
+- **The purchase is a demo**: no money moves and no payment details are asked. **Billing** shows the demo bills, and counts what was really sent to Tally. Plans and prices are in `syncgenie/billing.py`, what each plan opens is in `syncgenie/settings.py`.
 - Everything is set on screen: the Tally address, companies, ledger names, what is sent, and drag-and-drop mapping for other documents.
 
 Purchases, payments, journals, stock, orders and your own DocTypes are **Beta**: tested against a simulated Tally only, and off until you switch them on. Try each on a sample company first.
@@ -47,7 +58,7 @@ Or from the archive:
 ```bash
 cd ~/frappe-bench
 mkdir -p apps/syncgenie
-tar -xzf ~/syncgenie-3.1.0.tar.gz -C apps/syncgenie --strip-components=1
+tar -xzf ~/syncgenie-3.2.0.tar.gz -C apps/syncgenie --strip-components=1
 ./env/bin/pip install -e apps/syncgenie
 grep -qx syncgenie sites/apps.txt || printf '\nsyncgenie\n' >> sites/apps.txt
 bench build --app syncgenie

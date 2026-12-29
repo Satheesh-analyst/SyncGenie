@@ -118,7 +118,7 @@ def _companies():
 
 def app():
     lines = []
-    for title, look in (("SyncGenie", _parts), ("Permanent records", _records), ("Background jobs", _workers), ("Automatic retry", _retry), ("Sync button", _popup)):
+    for title, look in (("SyncGenie", _parts), ("Plan", _plan), ("Permanent records", _records), ("Background jobs", _workers), ("Automatic retry", _retry), ("Sync button", _popup)):
         try:
             lines.append(line(title, *look()))
         except Exception as e:
@@ -133,6 +133,11 @@ def _parts():
     if install.earlier_app():
         return "bad", "The earlier app tally_sync is still installed on this site. SyncGenie stays paused until it is uninstalled, so that nothing goes to Tally twice.", "install"
     return "ok", f"Version {__version__}, complete"
+
+
+def _plan():
+    plan = settings.plan()
+    return ("ok", plan.title()) if plan else ("warn", "No plan is chosen yet, so nothing goes to Tally. Choose one under Subscription.", "")
 
 
 def _records():

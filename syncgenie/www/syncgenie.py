@@ -1,6 +1,6 @@
 import frappe
 
-from syncgenie import __version__
+from syncgenie import __version__, settings
 from syncgenie.api import has_app_permission, is_manager
 
 no_cache = 1
@@ -17,4 +17,5 @@ def get_context(context):
     context.version = __version__
     context.site = frappe.local.site
     context.manager = is_manager()
+    context.plan = settings.plan()
     return context

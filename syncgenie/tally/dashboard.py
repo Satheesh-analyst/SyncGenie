@@ -45,7 +45,8 @@ def get_data(action, company=None, from_date=None, to_date=None, show="", search
     if action == "companies":
         return _page_companies()
     if action == "attention":
-        return _page_attention()
+        return _page_attention() if settings.allows("sales") else {"rows": []}
+    settings.need("sales")
     if action == "document":
         return _page_document(document_type, name)
     if action == "search":
@@ -376,6 +377,7 @@ def _page_history(from_date, to_date, show="", search="", document_type=""):
                            order_by="time desc, creation desc", limit_page_length=0)
     if mine is not None:
         light = [r for r in light if r.company in mine or r.user == frappe.session.user]
+    light = _of_plan(light)
     credit = {r.document for r in light if r.document_type == "Credit Note"}
     counts, types, seen, wanted = {}, {t: {"documents": 0, "failed": 0} for t in (*CORE_TYPES, *engine.active_mappings())}, {}, []
     for r in light:
@@ -415,12 +417,19 @@ STORY = ["name", "time", "action", "document_type", "document", "party", "how", 
 def _page_document(document_type, name):
     """Everything that ever happened to one document, newest first."""
     mine = _my_companies()
+    if document_type not in CORE_TYPES:
+        settings.need("addons")
     kinds = ["Sales Invoice", "Credit Note"] if document_type in ("Sales Invoice", "Credit Note") else [document_type]
     rows = frappe.get_all(ACTIVITY, filters={"document": name, "document_type": ["in", kinds]}, fields=STORY, order_by="time desc, creation desc", limit_page_length=0)
     if mine is not None:
         rows = [r for r in rows if r.company in mine or r.user == frappe.session.user]
     task = next((r for r in _page_attention()["rows"] if r["name"] == name and r["doctype"] in kinds), None)
     return {"rows": _story(rows, {name} if document_type == "Credit Note" else ()), "task": task}
+
+
+def _of_plan(rows):
+    """Economy shows sales only. The older activity of other doctypes is kept, and is back with Premium."""
+    return rows if settings.allows("addons") else [r for r in rows if r.document_type in CORE_TYPES]
 
 
 def _page_search(text):
@@ -430,7 +439,7 @@ def _page_search(text):
         return {"rows": []}
     mine, found, like = _my_companies(), {}, f"%{text.replace('%', '').replace('_', chr(92) + '_')}%"
     for field in ("document", "party"):
-        for r in frappe.get_all(ACTIVITY, filters={field: ["like", like]}, fields=["document_type", "document", "party", "company", "action", "time", "user"], order_by="time desc", limit_page_length=200):
+        for r in _of_plan(frappe.get_all(ACTIVITY, filters={field: ["like", like]}, fields=["document_type", "document", "party", "company", "action", "time", "user"], order_by="time desc", limit_page_length=200)):
             if (mine is None or r.company in mine or r.user == frappe.session.user) and (r.document_type, r.document) not in found:
                 found[r.document_type, r.document] = {"doctype": r.document_type, "name": r.document, "party": r.party or "", "action": r.action, "time": str(r.time)[:19]}
     return {"rows": sorted(found.values(), key=lambda r: r["time"], reverse=True)[:12]}
@@ -478,7 +487,7 @@ def _page_attention():
             for r in store.rows(f"{topic}::{doctype}"):
                 if frappe.db.exists(doctype, r.entry):
                     add("waiting" if r.value == PAUSED else state, doctype, r.entry, r.value, r.modified, "retry")
-    for r in frappe.get_all("SyncGenie Log", filters={"status": ["in", ["Failed", "Check Tally", "Sending"]]}, limit_page_length=0,
+    for r in [] if not settings.allows("addons") else frappe.get_all("SyncGenie Log", filters={"status": ["in", ["Failed", "Check Tally", "Sending"]]}, limit_page_length=0,
                             fields=["name", "reference_doctype", "reference_name", "status", "message", "last_attempt", "company"]):
         if mine is None or r.company in mine:
             lost = r.status != "Failed"

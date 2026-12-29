@@ -2,3 +2,4 @@
 
 [post_model_sync]
 execute:from syncgenie.install import new_switches; new_switches()  # 2.3.0
+execute:from syncgenie.install import keep_running; keep_running()  # 3.2.0

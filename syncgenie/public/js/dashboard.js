@@ -78,9 +78,9 @@
         setTimeout(() => box.remove(), bad ? 9000 : 4000);
     }
     // A question with one action; true when the user agrees
-    const ask = (title, text, action, danger) => new Promise(resolve => {
+    const ask = (title, text, action, danger, back = "Cancel") => new Promise(resolve => {
         const box = document.createElement("dialog");
-        box.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><form method="dialog" class="row"><button class="btn" value="">Cancel</button><button class="btn ${danger ? "danger" : "pri"}" value="yes">${esc(action)}</button></form>`;
+        box.innerHTML = `<h2>${esc(title)}</h2><p>${esc(text)}</p><form method="dialog" class="row"><button class="btn" value="">${esc(back)}</button><button class="btn ${danger ? "danger" : "pri"}" value="yes">${esc(action)}</button></form>`;
         box.addEventListener("close", () => { box.remove(); resolve(box.returnValue === "yes"); });
         document.body.append(box);
         box.showModal();
@@ -156,7 +156,21 @@
         }
     }
 
-    let about = { manager: false, live: 1, ready: true, companies: [] }; // from the server, before the first screen
+    let about = { manager: false, live: 1, ready: true, companies: [], plan: document.body.dataset.plan || "" }; // from the server, before the first screen
+
+    // What the plan opens. The server checks the same for every request; here the pages that are not included are left out of the menu.
+    const PAID = { history: "sales", reconcile: "sales", document: "sales", doctypes: "sales", bank: "addons", customize: "addons" };
+    const allows = part => part === "sales" ? !!about.plan : about.plan === "premium";
+    const locked = tab => !!PAID[tab] && !allows(PAID[tab]);
+    function draw_plan() {
+        $$(".side [data-tab]").forEach(entry => { (entry.closest("li") || entry).hidden = locked(entry.dataset.tab); });
+        $$(".side [data-group]").forEach(button => { button.hidden = $$("li", button.nextElementSibling).every(item => item.hidden); });
+    }
+    draw_plan();
+    const plans_button = () => about.manager ? '<a class="btn pri" href="#subscription">See the plans</a>' : "";
+    // A page that the plan does not include, opened by its address
+    const locked_page = tab => `<div class="title"><div><h2>${{ bank: "Bank reconciliation", customize: "Customize", doctypes: "Doctypes", reconcile: "Document reconciliation" }[tab] || "Activity"}</h2></div></div>
+        <div class="notice lock"><strong>${about.plan ? "This is part of the Premium plan" : "Choose a plan to open this page"}</strong><p>${about.manager ? "Your settings are kept." : "Ask your SyncGenie Manager."}</p>${plans_button()}</div>`;
 
     // What is chosen on each page
     const chosen = {
@@ -425,7 +439,7 @@
 
     const load_overview = () => load("overview", async () => {
         const date = iso(new Date());
-        [attention, today_rows] = await Promise.all([call("attention").then(reply => reply.rows), call("history", { from_date: date, to_date: date })]);
+        [attention, today_rows] = await Promise.all([call("attention").then(reply => reply.rows), allows("sales") ? call("history", { from_date: date, to_date: date }) : { rows: [], total: 0 }]);
         mark_earlier(today_rows.rows);
         return () => { show_overview(); show_attention(); };
     }, true);
@@ -440,7 +454,7 @@
         const mine = attention.filter(task => task.state !== "waiting").length, c = companies, up = c ? c.linked.filter(row => row.state === "open").length : 0;
         const sent = today_rows.rows.filter(row => row.action === "created" && is_invoice(row.doctype)), worth = sent.reduce((sum, row) => sum + (row.doctype === "Credit Note" ? -1 : 1) * (row.amount || 0), 0);
         const some = all_tasks ? attention : attention.slice(0, 8), latest_rows = today_rows.rows.slice(0, 8);
-        put("overview", (!about.ready ? `<div class="banner"><div><strong>Tally is not connected yet.</strong> ${about.manager ? "Everything is under Setup. Do it when you are ready: nothing is sent until then." : "Ask your SyncGenie Manager to connect it."}</div>${about.manager ? '<a class="btn" href="#connection">Open Setup</a>' : ""}</div>` : about.live ? "" : `<div class="banner"><div><strong>Live sync is paused.</strong> Nothing goes to Tally. What you save now is sent when it is on again.</div>${about.manager ? '<button class="btn" type="button" data-do="resume">Switch on</button>' : ""}</div>`) +
+        put("overview", (about.plan ? "" : `<div class="banner"><div><strong>No plan yet.</strong> ${about.manager ? "Choose one to send documents to Tally. You can set up the connection before or after." : "Ask your SyncGenie Manager to choose one. Nothing goes to Tally until then."}</div>${about.manager ? '<a class="btn pri" href="#subscription">Choose a plan</a>' : ""}</div>`) + (!about.ready ? `<div class="banner"><div><strong>Tally is not connected yet.</strong> ${about.manager ? "Everything is under Setup. Do it when you are ready: nothing is sent until then." : "Ask your SyncGenie Manager to connect it."}</div>${about.manager ? '<a class="btn" href="#connection">Open Setup</a>' : ""}</div>` : about.live || !about.plan ? "" : `<div class="banner"><div><strong>Live sync is paused.</strong> Nothing goes to Tally. What you save now is sent when it is on again.</div>${about.manager ? '<button class="btn" type="button" data-do="resume">Switch on</button>' : ""}</div>`) +
             stats([["Tally", !about.ready ? "Not connected" : !c ? "Checking..." : c.error ? "No answer" : "Connected", companies_time ? `Checked ${companies_time}` : "&nbsp;", c?.error ? "text_problem" : ""],
                 ["Companies up", c ? `${up} of ${c.linked.length}` : "...", c && up < c.linked.length ? "Open the others in Tally to sync" : "Linked companies"],
                 ["Needs attention", mine, attention.length > mine ? `${attention.length - mine} more waiting for Tally` : mine ? "Not in Tally yet" : "Nothing open", mine ? "text_problem" : ""],
@@ -560,7 +574,7 @@
     // ---------------------------------------------------------------- Page
     const opened = {}, SHOW = { reconcile: show_reconcile, history: show_history }, LIST = { reconcile: list_reconcile, history: list_history };
     const DASHBOARD = ["overview", "reconcile", "history", "companies"];
-    const extra = { document: show_document }; // pages that are drawn as a whole: name -> function(parts of the address) giving the HTML
+    const extra = { document: show_document, locked: ([tab]) => locked_page(tab) }; // pages that are drawn as a whole: name -> function(parts of the address) giving the HTML
     let current = "";
     const drawer = open => {
         document.body.classList.toggle("side_open", open);
@@ -614,6 +628,7 @@
         const box = $("#extra"), mine = newest.extra = {};
         open_tab(tab);
         if (tab === "document") crumbs([parts[1]]);
+        if (tab === "locked") crumbs(["Not in your plan"]);
         let html;
         try { html = await extra[tab](parts); } catch (error) { html = failed(error); }
         if (newest.extra !== mine || html == null) return;
@@ -629,6 +644,7 @@
         close_panel();
         drawer(false);
         open_me(false);
+        if (locked(tab)) { window.TallySetup?.leave(); return open_extra("locked", [tab]); }
         if (Object.hasOwn(extra, tab) && $(`.side [data-tab="${MENU[tab] || tab}"]`)) { window.TallySetup?.leave(); return open_extra(tab, parts); }
         newest.extra = null;
         if (window.TallySetup && TallySetup.has(tab)) { open_tab(tab); return TallySetup.open(tab, wanted); }
@@ -729,8 +745,8 @@
         const box = Object.assign(document.createElement("dialog"), { className: "palette" });
         box.setAttribute("aria-label", "Search");
         box.innerHTML = '<input type="search" placeholder="Search a document, customer, page or setting" aria-label="Search" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="hits"><div class="hits" id="hits" role="listbox"></div>';
-        const input = $("input", box), list = $(".hits", box), entries = $$(".side [data-tab]").map(entry => [label(entry), entry.closest(".fold") ? label(entry.closest(".fold").previousElementSibling) : "", entry.getAttribute("href"), "", PAGE_ICON]);
-        const all = [...entries, ...places.filter(([, , to]) => $(`.side [data-tab="${to.slice(1).split("/")[0]}"]`))];
+        const input = $("input", box), list = $(".hits", box), entries = $$(".side [data-tab]").filter(entry => !locked(entry.dataset.tab)).map(entry => [label(entry), entry.closest(".fold") ? label(entry.closest(".fold").previousElementSibling) : "", entry.getAttribute("href"), "", PAGE_ICON]);
+        const all = [...entries, ...places.filter(([, , to]) => !locked(to.slice(1).split("/")[0]) && $(`.side [data-tab="${to.slice(1).split("/")[0]}"]`))];
         let at = 0, documents = [], busy = false, timer, asked = 0, problem = "";
         const words = () => input.value.trim().toLowerCase();
         const pick = n => { const hits = $$(".hit", list); at = hits.length ? (n + hits.length) % hits.length : 0; hits.forEach((hit, i) => { hit.classList.toggle("on", i === at); hit.setAttribute("aria-selected", i === at); }); hits[at]?.scrollIntoView({ block: "nearest" }); if (hits[at]) input.setAttribute("aria-activedescendant", hits[at].id); };
@@ -748,6 +764,7 @@
             clearTimeout(timer);
             documents = []; problem = ""; busy = text.length > 1;
             show();
+            if (busy && !allows("sales")) busy = false;
             if (busy) timer = setTimeout(async () => {
                 let rows = [], wrong = "";
                 try { rows = (await call("search", { search: text })).rows; } catch (error) { wrong = error.message; }
@@ -771,7 +788,22 @@
     addEventListener("keydown", event => { if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") { event.preventDefault(); find(); } });
 
     // What the other files use
-    window.Tally = { $, $$, esc, api, server, toast, ask, panel, close_panel, pretty_xml, when, day, clock, iso, money, many, mark, badge, ARROW, block, stats, table, notice, link, bones, swap, failed, save_csv, crumbs, extra, places, DO, route: () => route(),
+    // After a purchase: the menu and the pages change at once, without loading everything again
+    async function plan_changed() {
+        about = await api("start");
+        draw_plan();
+        Object.keys(kept).forEach(key => { delete kept[key]; });
+        history_data = compared = null;
+        for (const tab of ["history", "reconcile"]) {
+            opened[tab] = false;
+            Object.assign(chosen[tab], { type: tab === "history" ? "All" : "Sales Invoice", key: "", search: "", company: "" });
+            $(`#${tab} .result`).replaceChildren();
+        }
+        show_history();
+        show_reconcile();
+        await load_overview();
+    }
+    window.Tally = { allows, plan_changed, $, $$, esc, api, server, toast, ask, panel, close_panel, pretty_xml, when, day, clock, iso, money, many, mark, badge, ARROW, block, stats, table, notice, link, bones, swap, failed, save_csv, crumbs, extra, places, DO, route: () => route(),
         address: type => type_info(type)[1], icon: type => type_info(type)[2], about: () => about, companies: () => companies, refresh: async () => { await load_companies(); fill_companies(); } };
     window.TallySetup?.places();
 

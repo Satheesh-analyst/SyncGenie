@@ -1618,7 +1618,7 @@ def push_configured_invoice(payload):
                 "error": "You need submit permission on Sales Invoice to sync it to Tally."}
     if not enabled("invoices"):
         return {"ok": False, "voucher_attempted": False,
-                "error": "Sending invoices to Tally is switched off in SyncGenie."}
+                "error": "Sending invoices to Tally is switched off in SyncGenie, or no plan is chosen there."}
     return _push_configured(doc, data)
 
 

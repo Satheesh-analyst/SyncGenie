@@ -20,14 +20,18 @@ def on_document(doc, method=None):
     if quiet():
         return
     try:
-        s = settings.get()
+        s, plan = settings.get(), settings.plan()
     except Exception:
         return  # the app is being installed or removed: never block a save
     feature = tally.FEATURE.get(doc.doctype)
     if not s.tally_url or not feature or not cint(s.get(f"sync_{feature}")):
         return
-    if cint(s.enabled):
+    if cint(s.enabled) and plan:
         return tally.handle(doc, method)
+    if not plan and method == "on_trash":  # without a plan nobody is kept from deleting in their own ERPNext
+        if tally.voucher_memory(doc.name):
+            frappe.msgprint(_("SyncGenie has no plan now, so the voucher of {0} stays in Tally. Delete it there by hand.").format(doc.name), alert=True, indicator="orange")
+        return
     _while_paused(doc, method)
 
 

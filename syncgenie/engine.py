@@ -30,7 +30,13 @@ QUIET = ("in_install", "in_migrate", "in_patch", "in_uninstall", "in_setup_wizar
 # ================================================================ EVENTS
 
 def active_mappings():
-    """{doctype: [{name, send_on, cancel_in_tally}]} for the mappings that are switched on (cached)."""
+    """The mappings that are switched on, when the plan includes them."""
+    found = _switched_on()
+    return found if found and settings.allows("addons") else {}
+
+
+def _switched_on():
+    """{doctype: [{name, send_on, cancel_in_tally}]} (cached). Asked on every save of every document, so the plan is not looked at here."""
     def load():
         found = {}
         for m in frappe.get_all("SyncGenie Mapping", filters={"enabled": 1}, fields=["name", "document_type", "send_on", "cancel_in_tally", "target"]):
@@ -47,11 +53,11 @@ def on_event(doc, method=None):
     if any(frappe.flags.get(f) for f in QUIET):
         return
     try:
-        mappings = active_mappings()
+        mappings = _switched_on()
+        if not mappings or not (doc.doctype in mappings or doc.doctype == "Address") or not settings.live() or not settings.allows("addons"):
+            return
     except Exception:
         return  # app is being installed or removed: never block a save
-    if not mappings or not (doc.doctype in mappings or doc.doctype == "Address") or not cint(settings.get().enabled):
-        return
     if doc.doctype == "Address" and method == "on_update":
         for link in doc.get("links") or []:
             for m in mappings.get(link.link_doctype, []):
@@ -68,8 +74,10 @@ def on_event(doc, method=None):
 def on_rename(doc, method=None, old=None, new=None, merge=False):
     if any(frappe.flags.get(f) for f in QUIET) or merge or not old or not new:
         return
+    if doc.doctype not in _switched_on():
+        return
     for m in active_mappings().get(doc.doctype, []):
-        if TARGETS[m["target"]]["kind"] == "master" and m["send_on"] == "Save" and cint(settings.get().enabled):
+        if TARGETS[m["target"]]["kind"] == "master" and m["send_on"] == "Save" and settings.live():
             enqueue(m["name"], doc.doctype, new, old_name=old)
 
 
@@ -266,7 +274,7 @@ def context(mapping, doc, action="Create"):
 
 def run(mapping, doctype, name, cancel=0, force=0, old_name=None):
     """Background job, and the "Send to Tally" button. Returns [{company, status, message}]."""
-    if not frappe.db.exists("SyncGenie Mapping", mapping) or not frappe.db.exists(doctype, name):
+    if not frappe.db.exists("SyncGenie Mapping", mapping) or not frappe.db.exists(doctype, name) or not settings.allows("addons"):
         return []
     m, doc = frappe.get_doc("SyncGenie Mapping", mapping), frappe.get_doc(doctype, name)
     if doc.get("disabled") or not cancel and not matches(m, doc):
@@ -500,7 +508,7 @@ def retry_failed():
     """Every 10 minutes: send failed documents again, oldest first. Stops while Tally is not reachable."""
     s = settings.get()
     tally._cache().hset(HEARTBEAT, "retry", str(now_datetime())[:19])  # shown on the System check page
-    if not cint(s.enabled) or not s.tally_url:
+    if not s.tally_url or not settings.live():
         return
     frappe.flags.tally_retry = 1
     try:
@@ -521,7 +529,7 @@ def _retry(s):
                 return  # Tally is not reachable: next round
     if tally.enabled("invoices"):
         tally.retry_pending_invoices()  # after the customers they may be waiting for
-    if not cint(s.auto_retry):
+    if not cint(s.auto_retry) or not settings.allows("addons"):
         return
     rows = frappe.get_all("SyncGenie Log", filters={"status": "Failed", "can_retry": 1, "attempts": ["<", cint(s.max_attempts) or 50]},
                           fields=["name", "mapping", "reference_doctype", "reference_name", "company"], order_by="last_attempt asc", limit=100)

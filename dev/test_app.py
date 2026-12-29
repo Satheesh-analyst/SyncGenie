@@ -198,7 +198,7 @@ def at(u): d = frappe.get_doc("SyncGenie Settings"); d.tally_url = u; d.save()
 def net(e):
     def f(*a, **k): raise e
     socket.create_connection = f
-c = api.check_everything(); ok("all in order", all(l["state"] == "ok" for l in c["connection"]), c["connection"]); ok("app part", [l["state"] for l in c["app"]] == ["ok", "ok", "ok", "ok", "ok"], c["app"])
+c = api.check_everything(); ok("all in order", all(l["state"] == "ok" for l in c["connection"]), c["connection"]); ok("app part", [l["state"] for l in c["app"]] == ["ok"] * 6, c["app"])
 at(""); ok("no address", con() == [("bad", "address"), ("skip", ""), ("skip", ""), ("skip", "")], con())
 at("http://10.0.0.5:abc"); ok("address not valid", con()[0] == ("bad", "address"), con())
 at("http://8.8.8.8:9000"); net(TimeoutError()); ok("public address: warned", con()[0] == ("warn", "choose") and con()[1] == ("bad", "pc"), con())
@@ -440,16 +440,43 @@ r = dashboard.get_data("search", search="bank-1")["rows"]; ok("search by number"
 r = dashboard.get_data("search", search="kavi")["rows"]; ok("search by party, each document once, 12 at most", r and len(r) <= 12 and len({(x["doctype"], x["name"]) for x in r}) == len(r), r)
 ok("search: one letter or a wildcard finds nothing by itself", dashboard.get_data("search", search="k")["rows"] == [] == dashboard.get_data("search", search="")["rows"])
 frappe.session.user = "nobody@example.com"; fails("search needs a role", lambda: dashboard.get_data("search", search="kavi"), "Not permitted"); frappe.session.user = "Administrator"
-r = billing.overview(); keys = [p["key"] for p in r["plans"]]; ok("plans: base, high, premium, each with modules, no price", keys == ["base", "high", "premium"] and all(p["price"] is None and len(p["modules"]) >= 4 for p in r["plans"]), keys)
-ok("billing: demo bills say so", r["demo"] and len(r["bills"]) == 6 and all(b["number"].startswith("DEMO-") for b in r["bills"]) and [b["status"] for b in r["bills"]].count("Due") == 1 and r["bills"][0]["date"] == TODAY[:8] + "01", r["bills"])
+r = billing.overview(); ok("plans: economy 1999 and premium 4999 a month", [(p["key"], p["price"]) for p in r["plans"]] == [("economy", 1999), ("premium", 4999)] and all(len(p["modules"]) >= 4 for p in r["plans"]))
 ok("billing: the use is counted, not typed", r["months"][-1]["month"] == TODAY[:7] and r["months"][-1]["sent"] == r["usage"]["sent"] == sum(n for _t, n in r["usage"]["types"]) > 0 and len(r["months"]) == 12, r["months"][-1])
-ok("billing: nobody can type a bill", not hasattr(billing, "add_payment") and not hasattr(billing, "delete_payment"))
 ok("billing: bills are read only", all(not p.get("create") and not p.get("write") and not p.get("delete") for p in json.load(open(os.path.join(os.path.dirname(billing.__file__), "syncgenie/doctype/syncgenie_payment/syncgenie_payment.json")))["permissions"]))
-new("SyncGenie Payment", name="P-USER", paid_on=TODAY, amount=77, plan="Standard", invoice_no="X").store(); ok("billing: a payment noted down by hand in 3.0 is no bill", billing.overview()["demo"])
-new("SyncGenie Payment", name="P-REAL", paid_on=TODAY, amount=1500.5, plan="High", invoice_no="INV-9", valid_till=sim.utils.add_days(TODAY, 30), source="Automategenie").store(); r = billing.overview()
-ok("billing: a real bill ends the demo", not r["demo"] and [b["number"] for b in r["bills"]] == ["INV-9"] and r["plan"] == "High" and r["months"][-1]["amount"] == 1500.5 and r["next_bill"] == sim.utils.add_days(TODAY, 30), r["bills"])
-billing.today = lambda: "2026-12-15"; r = billing.overview(); ok("billing: December goes on in January", r["next_bill"] == sim.utils.add_days(TODAY, 30) and r["months"][-1]["month"] == "2026-12" and r["months"][0]["month"] == "2026-01")
-DB["SyncGenie Payment"].clear(); r = billing.overview(); ok("billing: next demo bill in the new year", r["next_bill"] == "2027-01-01" and r["bills"][0]["date"] == "2026-12-01" and r["bills"][-1]["date"] == "2026-07-01", r["bills"]); billing.today = sim.utils.today
+from syncgenie import settings as plan_settings
+from syncgenie.tally import bank as bank_api
+PAY = DB["SyncGenie Payment"]; PAY.clear(); boot = lambda: (api.boot(b := type("B", (), {})()), b.syncgenie)[1]; hist = lambda: dashboard.get_data("history", from_date=TODAY, to_date=TODAY)
+new("SyncGenie Payment", name="P-USER", paid_on=TODAY, amount=77, plan="premium", invoice_no="X").store(); ok("no plan: a payment noted down by hand in 3.0 opens nothing", plan_settings.plan() == "" and not billing.overview()["bills"])
+api.save_settings({"enabled": 1}); n = len(TALLY.requests)
+ok("no plan: the page knows, no buttons on the forms", api.start()["plan"] == "" and boot() == {"doctypes": [], "invoices": 0} and api.form_documents() == [], boot())
+for what, fn in (("activity", hist), ("reconciliation", lambda: dashboard.get_data("reconcile", company=CO, from_date=TODAY, to_date=TODAY)), ("search", lambda: dashboard.get_data("search", search="SINV")), ("document", lambda: dashboard.get_data("document", document_type="Item", name="SL001")),
+                 ("customize", api.doctypes), ("bank", lambda: bank_api.accounts(CO)), ("send again", lambda: api.send_again("Item", "SL001"))): fails(f"no plan: {what} is closed on the server", fn, "Choose a plan first")
+ok("no plan: overview and setup are open", dashboard.get_data("attention") == {"rows": []} and "linked" in dashboard.get_data("companies") and api.bootstrap()["companies"])
+n = len(TALLY.requests); new("Customer", name="Plan Buyer", customer_name="Plan Buyer").insert(); invoice("PLAN-0", party="Plan Buyer"); r = live_sync.push_configured_invoice(sim.popup("PLAN-0")); ok("no plan: an invoice is not sent", not r["ok"] and "no plan" in r["error"], r)
+new("Item", name="PLAN-IT", item_name="PLAN-IT", item_group="Sliding", stock_uom="Nos", is_stock_item=1, gst_hsn_code="7610", item_defaults=[{"company": CO}]).insert(); sim.flush(); engine.retry_failed(); ok("no plan: a new item waits, nothing reaches Tally", len(TALLY.requests) == n and "PLAN-IT" in live_sync.failed_names("Item"), len(TALLY.requests) - n)
+fails("buy: only a real plan", lambda: billing.buy("gold", "upi"), "Choose a plan"); fails("buy: only a real way to pay", lambda: billing.buy("economy", "cash"), "Choose a plan")
+frappe.session.user = "accounts@example.com"; fails("buy: managers only", lambda: billing.buy("economy", "upi"), "Not permitted"); fails("cancel: managers only", billing.cancel, "Not permitted"); frappe.session.user = "Administrator"
+billing.buy("economy", "card"); r = billing.overview(); ok("economy: open at once, one bill of 1999", api.start()["plan"] == r["plan"] == "economy" and [(b["amount"], b["plan"], b["method"], b["number"]) for b in r["bills"]] == [(1999, "Economy", "Card", "DEMO-0001")] and r["next_bill"] == sim.utils.add_months(TODAY, 1), r["bills"])
+fails("buy: not the same plan twice", lambda: billing.buy("economy", "upi"), "already")
+engine.retry_failed(); sim.flush(); ok("economy: what waited goes now", "PLAN-IT" not in live_sync.failed_names("Item"), live_sync.last_error("Item", "PLAN-IT"))
+r = live_sync.push_configured_invoice(sim.popup("PLAN-0")); ok("economy: invoices go", r["ok"], r); ok("economy: the Sync button is there, no add-on buttons", boot() == {"doctypes": [], "invoices": 1})
+ok("economy: activity shows sales only", set(hist()["types"]) <= {"Sales Invoice", "Credit Note", "Customer", "Item"} and all(x["doctype"] in dashboard.CORE_TYPES for x in hist()["rows"]) and hist()["rows"])
+some = next(iter(DB["SyncGenie Mapping"].values()))["name"]
+for what, fn in (("customize", api.doctypes), ("its settings", lambda: api.get_mapping(some)), ("switching on", lambda: api.toggle_mapping(some, 1)), ("adding", lambda: api.quick_setup("supplier")), ("bank", lambda: bank_api.accounts(CO)), ("statement", lambda: bank_api.read_statement("a.csv", "")), ("send button", lambda: api.send("Supplier", "Glass House")),
+                 ("document", lambda: dashboard.get_data("document", document_type="Payment Entry", name="X"))): fails(f"economy: add-on {what} is closed on the server", fn, "Premium")
+had = {k: v["enabled"] for k, v in DB["SyncGenie Mapping"].items()}; m = frappe.get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == "supplier")); m.enabled = 1; m.save(); n = len(TALLY.requests)
+new("Supplier", name="Plan Supplier", supplier_name="Plan Supplier", supplier_group="All").insert(); sim.flush(); ok("economy: an add-on document is not sent", len(TALLY.requests) == n and engine.run(m.name, "Supplier", "Plan Supplier") == [])
+billing.buy("premium", "upi"); r = billing.overview(); ok("upgrade: premium, a new bill, the old plan ended", r["plan"] == "premium" and [b["amount"] for b in r["bills"]] == [4999, 1999] and sum(not p.get("ended_on") for p in PAY.values() if p.get("source")) == 1, r["bills"])
+frappe.get_doc("Supplier", "Plan Supplier").save(); sim.flush(); ok("premium: add-ons go again, the mapping was kept", len(TALLY.requests) > n and "plan supplier" in TALLY.books[TALLY.open[0]]["Ledger"]); ok("premium: customize and bank are open", api.doctypes() and bank_api.accounts(CO) and "Supplier" in boot()["doctypes"])
+for k, v in had.items(): DB["SyncGenie Mapping"][k]["enabled"] = v
+engine.clear_cache()
+billing.cancel(); r = billing.overview(); ok("cancel: ends at once, the bills stay", api.start()["plan"] == "" and len(r["bills"]) == 2 and r["next_bill"] == ""); billing.cancel()
+real = tuple(k for k in DB["Sales Invoice"] if k == "PLAN-0"); frappe.get_doc("Sales Invoice", "PLAN-0").cancel(); sim.flush(); ok("no plan: a cancelled invoice is remembered for later", live_sync._cache().hget(live_sync._CANCEL_KEY, "PLAN-0"))
+sim.MESSAGES.clear(); events.on_document(frappe.get_doc("Sales Invoice", "PLAN-0"), "on_trash"); ok("no plan: nobody is kept from deleting in ERPNext, but told", "stays in Tally" in sim.MESSAGES[-1][0], sim.MESSAGES)
+PAY.clear(); new("SyncGenie Payment", name="P1", paid_on="2026-01-31", amount=1999, plan="economy", source="Demo", ended_on="2026-04-10 10:00:00", creation="2026-01-31 09:00:00").store(); new("SyncGenie Payment", name="P2", paid_on="2026-04-10", amount=4999, plan="premium", source="Demo", creation="2026-04-10 10:00:00").store()
+billing.today = lambda: "2026-06-15"; r = billing.overview(); ok("bills: one a month until the change, short months too", [(b["date"], b["amount"]) for b in r["bills"]] == [("2026-06-10", 4999), ("2026-05-10", 4999), ("2026-04-10", 4999), ("2026-03-31", 1999), ("2026-02-28", 1999), ("2026-01-31", 1999)] and r["next_bill"] == "2026-07-10" and [b["number"][-1] for b in r["bills"]] == list("654321"), r["bills"]); billing.today = sim.utils.today
+PAY.clear(); install.keep_running(); install.keep_running(); r = billing.overview(); ok("upgrade of a running site: premium, no bill, once", r["plan"] == "premium" and r["included"] and not r["bills"] and len(PAY) == 1, list(PAY.values()))
+PAY.clear(); s = frappe.get_doc("SyncGenie Settings"); url_was = s.tally_url; s.tally_url = ""; s.save(); install.keep_running(); ok("upgrade of a site that never sent: no plan", not PAY); s.tally_url = url_was; s.save(); billing.buy("premium", "upi")
 had = len(api.mapping_list()); api.delete_mapping(MAP["cost_center"]); r = api.quick_setup("cost_center"); ok("one ready-made doctype is added, switched off", r["made"] == ["Cost centres"] and len(r["mappings"]) == had and not r["mappings"][-1]["enabled"], r["made"]); fails("unknown ready-made", lambda: api.quick_setup("nope"), "no such")
 ok("start: who is signed in", api.start()["user"]["role"] == "Manager" and api.start()["user"]["name"], api.start()["user"])
 

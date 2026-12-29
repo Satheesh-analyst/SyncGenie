@@ -1,40 +1,65 @@
-"""Subscription and billing screens: the modules of each plan, what this site used, and its bills.
+"""Subscription and billing: the plans, the demo purchase, the bills, and what this site used.
 
-The use is counted by the app itself; nobody types anything. No billing service is connected yet, so the bills are demo
-figures and marked as such. Nothing is locked and nothing is charged: every module works on every plan."""
+DEMO: no payment service is connected. "Buy" opens the plan at once, no money moves, and no card or bank details are asked or stored.
+What a plan opens is in settings.py (ALLOWS) and is checked on the server for every request. A real payment service would write the same
+SyncGenie Payment records with source "Automategenie", after it has checked the payment."""
 
 import frappe
-from frappe.utils import add_days, flt, getdate, today
+from frappe import _
+from frappe.utils import add_months, flt, getdate, now_datetime, today
 
 from syncgenie import settings
 from syncgenie.activity import DOCTYPE as ACTIVITY
 
 ROLES = ("System Manager", "SyncGenie Manager")
-BILL = "SyncGenie Payment"
-ISSUER = "Automategenie"  # only bills written by the billing service count, not payments that a user noted down in version 3.0
+BILL = settings.BILL
+METHODS = {"upi": "UPI", "card": "Card", "netbanking": "Net banking"}
 
-# Change names, modules and prices here only. price = None: "Price on request". A module: name, text, page.
+# Names, prices (rupees a month) and texts. A module: name, text, page.
 PLANS = [
-    {"key": "base", "title": "Base", "price": None, "text": "The daily work between ERPNext and Tally.", "modules": [
-        ["Customers", "Ledger with addresses, contacts, bank accounts and GST details", "doctypes/customers"],
-        ["Items", "Stock item with its unit, group and HSN code", "doctypes/items"],
-        ["Sales invoices and credit notes", "Checked in the Sync popup, then sent", "doctypes/invoices"],
-        ["Activity and alerts", "Every sync with its errors, and automatic retry", "history"],
+    {"key": "economy", "title": "Economy", "price": 1999, "text": "Sales invoices and credit notes, live in Tally.", "modules": [
+        ["Sales invoices", "Checked in the Sync popup, then sent", "doctypes/invoices"],
+        ["Credit notes", "With the values the invoice has in Tally", "doctypes/invoices"],
+        ["Customers and items", "What an invoice needs in Tally, created there", "doctypes"],
         ["Document reconciliation", "ERPNext, sent and Tally side by side", "reconcile"],
-        ["Connection and system check", "Office or cloud, with a step by step guide", "connection"]]},
-    {"key": "high", "title": "High", "price": None, "text": "For the whole accounts department.", "modules": [
-        ["Suppliers, purchases and returns", "Purchase invoices and debit notes", "doctypes"],
-        ["Payments and journal entries", "Receipts, payments, bank transfers and journals", "doctypes"],
-        ["Bank reconciliation", "A bank account in ERPNext against its ledger in Tally", "bank"],
-        ["Credit notes from Tally values", "Start with what the invoice holds in Tally now", "doctypes/invoices"],
-        ["Items in several companies", "One new item, created in every company you tick", "doctypes/items"]]},
-    {"key": "premium", "title": "Premium", "price": None, "text": "For your own processes.", "modules": [
+        ["Activity and alerts", "Every sync with its errors, and automatic retry", "history"]]},
+    {"key": "premium", "title": "Premium", "price": 4999, "text": "Every doctype, mapped your way.", "modules": [
+        ["Add-on doctypes", "Suppliers, purchases, payments, journals, stock and orders", "doctypes"],
         ["Customize", "Add any doctype, also your own, and map its fields", "customize"],
         ["Conditions", "Send a document only when your rule is met", "customize"],
-        ["Stock and orders", "Stock entries, delivery notes, receipts and orders", "doctypes"],
-        ["Bank statement matching", "Upload Excel or CSV and match every line", "bank/statement"]]},
+        ["Bank reconciliation", "ERPNext, Tally and your bank statement", "bank"]]},
 ]
-DEMO_AMOUNT = 1000
+
+
+def _end_now():
+    """Ends what is open."""
+    rows = frappe.get_all(BILL, filters={"source": ["in", settings.SOURCES], "ended_on": ["is", "not set"]}, fields=["name", "source"], limit_page_length=0)
+    if any(r["source"] != "Demo" for r in rows):
+        frappe.throw(_("This plan was not bought in the demo. Ask Automategenie to change it."))
+    for r in rows:
+        frappe.db.set_value(BILL, r["name"], "ended_on", now_datetime())
+
+
+@frappe.whitelist(methods=["POST"])
+def buy(plan, method):
+    """The demo purchase: takes no money. The plan is open from now on, month after month, until it is changed or cancelled."""
+    frappe.only_for(ROLES)
+    chosen = next((p for p in PLANS if p["key"] == plan), None)
+    if not chosen or method not in METHODS:
+        frappe.throw(_("Choose a plan and a way to pay."))
+    if settings.plan() == plan:
+        frappe.throw(_("You are on the {0} plan already.").format(chosen["title"]))
+    _end_now()
+    frappe.get_doc({"doctype": BILL, "paid_on": today(), "amount": chosen["price"], "plan": plan, "source": "Demo", "note": METHODS[method]}).insert(ignore_permissions=True)
+    return {"plan": plan}
+
+
+@frappe.whitelist(methods=["POST"])
+def cancel():
+    """Ends the plan now. Nothing is deleted: settings, activity and mappings are there again with the next plan."""
+    frappe.only_for(ROLES)
+    _end_now()
+    return {"plan": ""}
 
 
 @frappe.whitelist()
@@ -52,29 +77,28 @@ def overview():
     for doctype in frappe.get_all(ACTIVITY, filters={"action": "created", "time": [">=", starts[-2]]}, pluck="document_type", limit_page_length=0):
         types[doctype] = types.get(doctype, 0) + 1
 
-    bills = _bills()
-    demo = not bills
-    if demo:
-        bills = _demo_bills(months)
+    bills, now = _bills(day)
     amounts = dict.fromkeys(months, 0)
     for b in bills:
         if b["date"][:7] in amounts:
             amounts[b["date"][:7]] = flt(amounts[b["date"][:7]] + b["amount"], 2)
-    return {"plans": PLANS, "plan": bills[0]["plan"], "bills": bills, "demo": demo, "next_bill": f"{after}-01" if demo else bills[0]["till"],
+    addons = frappe.db.count("SyncGenie Mapping", {"enabled": 1})
+    return {"plans": PLANS, "methods": [{"key": k, "title": v} for k, v in METHODS.items()], "bills": bills, "demo": True, **now,
             "months": [{"month": k, "amount": amounts[k], "sent": n} for k, n in zip(months, sent)],
-            "usage": {"sent": sent[-1], "types": sorted(types.items(), key=lambda x: -x[1]), "companies": len(settings.linked_companies()),
-                      "doctypes": 3 + frappe.db.count("SyncGenie Mapping", {"enabled": 1})}}
+            "usage": {"sent": sent[-1], "types": sorted(types.items(), key=lambda x: -x[1]), "companies": len(settings.linked_companies()), "addons": addons}}
 
 
-def _bills():
-    """The bills of the billing service, newest first. Nothing writes them yet."""
-    rows = frappe.get_all(BILL, filters={"source": ISSUER}, fields=["paid_on", "amount", "plan", "invoice_no", "valid_till"], order_by="paid_on desc", limit_page_length=0)
-    return [{"number": r.invoice_no or "", "date": str(r.paid_on), "plan": r.plan or "", "amount": flt(r.amount, 2), "till": str(r.valid_till or ""), "status": "Paid"} for r in rows]
-
-
-def _demo_bills(months):
-    """One bill for each of the last six months, the newest still open."""
-    ends = [str(add_days(f"{k}-01", -1))[:10] for k in months[1:]]
-    rows = [{"number": f"DEMO-{k}", "date": f"{k}-01", "plan": PLANS[-1]["title"], "amount": DEMO_AMOUNT, "till": end, "status": "Paid"} for k, end in zip(months, [*ends, ""])][-6:]
-    rows[-1]["status"] = "Due"
-    return rows[::-1]
+def _bills(day):
+    """A plan is billed on the day it is bought and every month after that, until it ends. Worked out from the purchases, newest first."""
+    rows = frappe.get_all(BILL, filters={"source": ["in", settings.SOURCES]}, fields=["plan", "amount", "paid_on", "ended_on", "note", "source"], order_by="creation asc", limit_page_length=0)
+    titles, bills, now = {p["key"]: p["title"] for p in PLANS}, [], {"plan": "", "since": "", "next_bill": "", "included": 0}
+    for r in rows:
+        start, end, n = getdate(r.paid_on), getdate(r.ended_on) if r.ended_on else None, 0
+        while n == 0 or getdate(add_months(start, n)) <= day and (not end or getdate(add_months(start, n)) < end):
+            if flt(r.amount):
+                bills.append({"number": f"{'DEMO' if r.source == 'Demo' else 'SG'}-{len(bills) + 1:04d}", "date": str(add_months(start, n))[:10], "plan": titles.get(r.plan, r.plan or ""),
+                              "amount": flt(r.amount, 2), "till": str(add_months(start, n + 1))[:10], "method": r.note or "", "status": "Paid"})
+            n += 1
+        if not end and r.plan in settings.ALLOWS:
+            now = {"plan": r.plan, "since": str(start), "next_bill": str(add_months(start, n))[:10] if flt(r.amount) else "", "included": int(not flt(r.amount))}
+    return bills[::-1], now

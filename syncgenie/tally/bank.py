@@ -35,6 +35,7 @@ def _allowed(company, account=None):
 @frappe.whitelist()
 def accounts(company):
     """The bank and cash accounts of a company, with the Tally ledger of each one."""
+    settings.need("addons")
     _allowed(company)
     mapped, rows = settings.ledger_map(), []
     for kind in ("Bank", "Cash"):
@@ -156,6 +157,7 @@ def _days(a, b):
 @frappe.whitelist()
 def books(company, account, from_date, to_date):
     """Every movement of one bank account in ERPNext beside the same ledger in Tally, live."""
+    settings.need("addons")
     _allowed(company, account)
     start, end = dashboard._page_dates(from_date, to_date, MAX_DAYS)
     erp = _erp_entries(company, account, start, end)
@@ -254,6 +256,7 @@ def _guess(titles):
 @frappe.whitelist(methods=["POST"])
 def read_statement(filename, content):
     """The lines of the file, and which column looks like what. Nothing is stored."""
+    settings.need("addons")
     frappe.only_for(dashboard.PAGE_ROLES)
     rows = _file_rows(filename, content)
     best, at = {}, -1
@@ -346,6 +349,7 @@ def _match(lines, entries, words):
 @frappe.whitelist(methods=["POST"])
 def match_statement(company, account, rows, columns):
     """Statement lines beside the entries of ERPNext and Tally. The file's lines are used for this answer only."""
+    settings.need("addons")
     _allowed(company, account)
     rows, columns = frappe.parse_json(rows) or [], frappe.parse_json(columns) or {}
     if len(rows) > MAX_LINES:

@@ -10,7 +10,8 @@
   "invoice_no",
   "valid_till",
   "note",
-  "source"
+  "source",
+  "ended_on"
  ],
  "fields": [
   {
@@ -60,11 +61,18 @@
    "fieldname": "source",
    "fieldtype": "Data",
    "label": "Written by",
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "ended_on",
+   "fieldtype": "Datetime",
+   "label": "Ended on",
    "read_only": 1
   }
  ],
  "links": [],
- "modified": "2026-12-28 19:00:00",
+ "modified": "2026-12-29 10:00:00",
  "modified_by": "Administrator",
  "module": "SyncGenie",
  "name": "SyncGenie Payment",

@@ -399,3 +399,10 @@ a.li { color: var(--text); transition: background var(--ease); } a.li:hover { ba
 .plan li > span { min-width: 0; } .plan li .small { display: block; color: var(--muted); } .plan li a { color: var(--text); font-weight: 600; } .plan li a:hover { color: var(--accent); } .plan .plus { padding-bottom: 8px; border-bottom: 1px solid var(--line); color: var(--muted); }
 .plans { margin-top: 16px; align-items: stretch; } .plan.mine { border-color: var(--accent); } .stat .tag, .card > header .tag { margin-left: 4px; }
 .bars i { flex-shrink: 0; }
+
+/* Plans and the demo checkout */
+.price { margin-bottom: 4px; color: var(--muted); } .price strong { font-size: 28px; font-weight: 700; letter-spacing: -.6px; color: var(--text); font-variant-numeric: tabular-nums; }
+.plan li b { font-weight: 600; } .buy { padding: 0 16px 16px; } .buy .btn { width: 100%; }
+.lock { padding: 40px 20px; text-align: center; } .lock p { margin: 6px 0 16px; color: var(--muted); }
+.pay fieldset { margin: 18px 0 12px; padding: 0; border: 0; display: grid; gap: 8px; } .pay legend { margin-bottom: 8px; font-weight: 600; } .pay .place { padding: 11px 14px; } .pay .note { margin: 14px 0 0; }
+.sum { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; margin: 14px 0 0; } .sum dt { color: var(--muted); } .sum dd { margin: 0; font-variant-numeric: tabular-nums; } .sum .total { padding-top: 10px; border-top: 1px solid var(--line); color: var(--text); font-weight: 700; }

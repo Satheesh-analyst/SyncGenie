@@ -3,7 +3,9 @@
 import json
 
 import frappe
+from frappe.utils import today
 
+from syncgenie import settings
 from syncgenie.settings import SETTINGS
 
 
@@ -22,6 +24,13 @@ def new_switches():
     """Upgrade to 2.3: a site that already has settings does not get the default of a new switch by itself."""
     if frappe.db.get_singles_dict(SETTINGS).get("return_from_tally") is None:
         frappe.db.set_single_value(SETTINGS, "return_from_tally", 1)
+
+
+def keep_running():
+    """Upgrade to 3.2, the first version with plans: a site that already sends to Tally goes on as before, on Premium and without a bill."""
+    if settings.get().tally_url and settings.linked_companies() and not settings.plan():
+        frappe.get_doc({"doctype": settings.BILL, "paid_on": today(), "amount": 0, "plan": "premium", "source": "Demo",
+                        "note": "Included: SyncGenie was in use here before there were plans"}).insert(ignore_permissions=True)
 
 
 def earlier_app():

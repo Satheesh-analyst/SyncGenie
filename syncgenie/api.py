@@ -38,7 +38,7 @@ def only_managers():
 def boot(bootinfo):
     """For the forms: DocTypes with a "Send to Tally" button, and whether sales invoices get "Sync". Never breaks the desk."""
     try:
-        bootinfo.syncgenie = {"doctypes": list(engine.active_mappings()), "invoices": cint(settings.get().sync_invoices)}
+        bootinfo.syncgenie = {"doctypes": list(engine.active_mappings()), "invoices": int(bool(cint(settings.get().sync_invoices) and settings.allows("sales")))}
     except Exception:
         bootinfo.syncgenie = {"doctypes": [], "invoices": 0}
 
@@ -50,7 +50,7 @@ def start():
     """What the page needs before its first screen."""
     frappe.only_for(DASHBOARD_ROLES)
     s, linked = settings.get(), settings.linked_companies()
-    return {"manager": is_manager(), "may_resend": bool({*ROLES, "Accounts Manager"} & set(frappe.get_roles())), "live": cint(s.enabled), "ready": bool(s.tally_url and linked), "version": __version__, "user": _me(),
+    return {"manager": is_manager(), "may_resend": bool({*ROLES, "Accounts Manager"} & set(frappe.get_roles())), "live": cint(s.enabled), "plan": settings.plan(), "ready": bool(s.tally_url and linked), "version": __version__, "user": _me(),
             "companies": [c for c in frappe.get_list("Company", pluck="name", order_by="name asc", limit_page_length=0) if c in linked]}
 
 
@@ -76,9 +76,9 @@ def send_again(doctype, name, log=""):
     doctype = "Sales Invoice" if doctype == "Credit Note" else doctype
     doc = frappe.get_doc(doctype, name)
     doc.check_permission("submit" if frappe.get_meta(doctype).is_submittable else "write")
-    if not cint(settings.get().enabled):
-        frappe.throw(_("Live sync is paused. Switch it on first."))
+    settings.need_live()
     if log:
+        settings.need("addons")
         return engine.sync(frappe.get_doc("SyncGenie Mapping", d.mapping), doc, d.company)
     if doctype in ("Customer", "Item"):
         r = tally._run(doctype, name)
@@ -123,6 +123,7 @@ def _send_waiting(doc):
 def allow_resync(invoice):
     """The voucher was deleted in Tally by hand: let the Sync button send this invoice again. Tally is asked first."""
     frappe.only_for((*ROLES, "Accounts Manager"))
+    settings.need("sales")
     doc = frappe.get_doc("Sales Invoice", invoice)
     doc.check_permission("submit")
     memory = tally.voucher_memory(doc.name) or {}
@@ -234,6 +235,7 @@ def test_connection():
 def quick_setup(template=None):
     """Add one ready-made mapping, or with no name every one this site can use. They are added switched off."""
     only_managers()
+    settings.need("addons")
     if template and template not in TEMPLATES:
         frappe.throw(_("There is no such ready-made doctype."))
     have = set(frappe.get_all("SyncGenie Mapping", pluck="template"))
@@ -252,6 +254,7 @@ def quick_setup(template=None):
 @frappe.whitelist()
 def doctypes():
     only_managers()
+    settings.need("addons")
     rows = frappe.get_all("DocType", filters={"istable": 0, "issingle": 0}, fields=["name", "module", "custom", "is_submittable"], order_by="name")
     return [r for r in rows if (r["module"] not in HIDDEN_MODULES or r["custom"]) and r["name"] not in (*engine.CORE, "Address", "Contact", "Bank Account")]
 
@@ -270,6 +273,7 @@ def _fields(doctype, prefix=""):
 def doctype_fields(doctype, prefix=""):
     """The document's own fields, then one group per child table. With a prefix: the fields of a linked document."""
     only_managers()
+    settings.need("addons")
     if prefix:
         return [{"table": "", "label": doctype, "fields": _fields(doctype, prefix)}]
     meta = frappe.get_meta(doctype)
@@ -331,6 +335,7 @@ SAME = {"name": ("title", "name"), "number": ("name",), "date": ("posting_date",
 def auto_map(doctype, target):
     """Fill the mapping: the ready-made one for this pair if there is one, else fields with matching names."""
     only_managers()
+    settings.need("addons")
     for key, t in TEMPLATES.items():
         if t["document_type"] == doctype and t["target"] == target:
             return from_template(key)
@@ -369,6 +374,7 @@ MAPPING_FIELDS = ("title", "enabled", "document_type", "target", "send_on", "upd
 @frappe.whitelist()
 def get_mapping(name):
     only_managers()
+    settings.need("addons")
     m = frappe.get_doc("SyncGenie Mapping", name)
     return {"name": m.name, **{f: m.get(f) for f in MAPPING_FIELDS},
             "fields_map": [{k: r.get(k) or "" for k in ("target_field", "source_type", "source", "fixed_value", "transform")} for r in m.fields_map]}
@@ -392,6 +398,7 @@ def _mapping_doc(data, save=False):
 @frappe.whitelist(methods=["POST"])
 def save_mapping(data):
     only_managers()
+    settings.need("addons")
     m = _mapping_doc(data, save=True)
     m.save()
     return get_mapping(m.name)
@@ -400,6 +407,8 @@ def save_mapping(data):
 @frappe.whitelist(methods=["POST"])
 def toggle_mapping(name, enabled):
     only_managers()
+    if cint(enabled):
+        settings.need("addons")
     m = frappe.get_doc("SyncGenie Mapping", name)
     m.enabled = cint(enabled)
     m.save()
@@ -420,6 +429,7 @@ def delete_mapping(name):
 @frappe.whitelist()
 def sample_docs(doctype, txt=""):
     only_managers()
+    settings.need("addons")
     filters = {"name": ["like", f"%{txt}%"]} if txt else {}
     if frappe.get_meta(doctype).is_submittable:
         filters["docstatus"] = 1
@@ -430,6 +440,7 @@ def sample_docs(doctype, txt=""):
 def preview(data, docname):
     """What Tally would get for one real document. Sends nothing."""
     only_managers()
+    settings.need("addons")
     m = _mapping_doc(data)
     doc = frappe.get_doc(m.document_type, docname)
     doc.check_permission("read")
@@ -474,6 +485,7 @@ def ledgers(company, check=0):
 def retry(name, force=0):
     """Send one log entry again. force: the user has checked that the voucher is not in Tally."""
     only_managers()
+    settings.need("addons")
     d = frappe.get_doc("SyncGenie Log", name)
     return engine.sync(frappe.get_doc("SyncGenie Mapping", d.mapping), frappe.get_doc(d.reference_doctype, d.reference_name), d.company, force=cint(force))
 
@@ -505,8 +517,8 @@ def send(doctype, name):
     """The "Sync" button on the form of a mapped document: anyone who may submit (or save) the document may use it."""
     doc = frappe.get_doc(doctype, name)
     doc.check_permission("submit" if frappe.get_meta(doctype).is_submittable else "write")
-    if not cint(settings.get().enabled):
-        frappe.throw(_("Live sync is paused in SyncGenie."))
+    settings.need_live()
+    settings.need("addons")
     results = []
     for m in engine.active_mappings().get(doctype, []):
         results += engine.run(m["name"], doctype, name)
