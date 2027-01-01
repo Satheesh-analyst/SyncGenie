@@ -1,4 +1,7 @@
-// "Sync" popup of sales invoices and credit notes (a credit note is a Sales Invoice with "Is Return" ticked).
+// Sales invoices and credit notes (a credit note is a Sales Invoice with "Is Return" ticked).
+//
+// They go to Tally on submit, with ERPNext's own figures. "Sync" sends one that is not there yet.
+// With the add-on "Change values" nothing is sent on submit, and "Sync" opens this popup:
 //
 // Only the figures in the popup go to Tally. Quantity, rate, each tax, round off and grand total can be edited:
 //   quantity or rate changed  -> taxes, round off and total are calculated again
@@ -12,7 +15,7 @@
     frappe.ui.form.on("Sales Invoice", {
         refresh(frm) {
             if (!frappe.boot.syncgenie?.invoices) return;
-            frm.tally_sync_button = frm.doc.docstatus === 1 ? frm.add_custom_button(__("Sync"), () => open_popup(frm)) : null;
+            frm.tally_sync_button = frm.doc.docstatus === 1 ? frm.add_custom_button(__("Sync"), () => frm.tally_edit ? open_popup(frm) : send_as_it_is(frm)) : null;
             if (frm.doc.docstatus) show_status(frm);
             ask_before_delete(frm);
         }
@@ -29,6 +32,7 @@
         }
         const toolbar = $(frm.page.inner_toolbar);
         if (frm.doc.name !== name || frm.is_new()) return;
+        frm.tally_edit = !!voucher.edit;
         const place = `${voucher.company || "Tally"}${voucher.voucher_id ? `, voucher ID ${voucher.voucher_id}` : ""}`;
         const [text, color, title] = submitted
             ? voucher.in_tally && !voucher.cancelled ? ["Synced", "green", `In Tally: ${place}`]
@@ -39,11 +43,25 @@
         toolbar.find(".tally-status").remove();
         const button = $(frm.tally_sync_button || []), done = text === "Synced";
         button.prop("disabled", done).css({ opacity: done ? 0.45 : "", pointerEvents: done ? "none" : "" }).attr("title", done ? "Already in Tally" : "");
+        const recent = frappe.datetime.get_minute_diff(frappe.datetime.now_datetime(), frm.doc.modified) < 2;
+        if (!text && submitted && !voucher.edit && recent) setTimeout(() => { if (frm.doc.name === name && $(frm.wrapper).is(":visible")) show_status(frm); }, 4000); // just submitted: it is being sent
         if (!text) return;
         const label = $('<span class="tally-status"></span>').text(text).attr("title", title)
             .css({ alignSelf: "center", whiteSpace: "nowrap", fontSize: "12px", fontWeight: 500, margin: "0 4px", color: `var(--text-on-${color}, ${color})` });
         if (submitted && button.length) label.insertBefore(button); else label.prependTo(toolbar);
         if (color === "orange") setTimeout(() => { if (label[0].isConnected && frm.doc.name === name) show_status(frm); }, 20000); // the queue may have sent it
+    }
+
+    // ==================== SYNC without the popup ====================
+    async function send_as_it_is(frm) {
+        if (frm.is_dirty()) return frappe.msgprint(__("Reload the document before syncing."));
+        try {
+            const result = (await frappe.call({ method: METHOD + "push_configured_invoice", type: "POST", args: { payload: JSON.stringify({ sales_invoice_id: frm.doc.name, auto: 1 }) }, freeze: true, freeze_message: __("Sending to Tally...") })).message || {};
+            const [text, indicator] = result.ok && result.queued ? [result.message, "orange"] : result.ok ? [`${frm.doc.name} is in Tally.`, "green"] : [result.error || "The sync failed.", "red"];
+            frappe.show_alert({ message: frappe.utils.escape_html(text), indicator }, indicator === "green" ? 5 : 12);
+        } finally {
+            show_status(frm);
+        }
     }
 
     // ==================== DELETE: first ask what happens to the voucher in Tally ====================
@@ -60,7 +78,7 @@
             } catch (error) {
                 return; // Frappe has shown the error; nothing is deleted
             }
-            if (voucher?.in_tally) {
+            if (voucher?.in_tally && voucher.delete) { // the add-on "Delete in Tally too"
                 const action = await choose_tally_action(frm, voucher);
                 if (!action || frm.doc.name !== name) return;
                 await frappe.call({ method: METHOD + "choose_tally_action", type: "POST", args: { invoice: name, action } });

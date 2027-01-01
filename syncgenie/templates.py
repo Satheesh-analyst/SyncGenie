@@ -32,7 +32,6 @@ MONEY = {"main.number": "name", "main.date": "posting_date", "main.party": "part
 
 # Added switched off: nothing reaches the books until someone reviews the mapping and switches it on.
 TEMPLATES = {
-    "supplier": T("Supplier", "supplier", "Suppliers", {"main.parent": "=Sundry Creditors", **_party("supplier_name")}, "Save"),
     "purchase_invoice": T("Purchase Invoice", "purchase", "Purchase invoices", BUY, when=[("is_return", "=", 0)]),
     "purchase_return": T("Purchase Invoice", "debit_note", "Purchase returns", {**BUY, "main.against": "return_against"}, when=[("is_return", "=", 1)]),
     "receipt": T("Payment Entry", "receipt", "Payments received", {**MONEY, "main.bank": "paid_to", "main.total": "@party_amount", "main.bank_amount": "base_received_amount"},

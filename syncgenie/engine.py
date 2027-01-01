@@ -1,10 +1,14 @@
 """Sends any other ERPNext document to Tally, the way its SyncGenie Mapping says.
-Customers, items, sales invoices and credit notes are built in: events.py and tally/live_sync.py.
+Customers, suppliers, items, sales invoices and credit notes are built in: events.py and tally/live_sync.py.
 
 on_event (every save, submit and cancel)  ->  background job run()  ->  sync() for each linked company.
-One SyncGenie Log per document and company holds the latest result, so a voucher is never created twice."""
+One SyncGenie Log per document and company holds the latest result, so a voucher is never created twice.
+
+Every mapping sends on submit (or save). Add-ons, switched on for each mapping: change the values before sending (then nothing is sent
+on submit, but from the Sync button), cancel in Tally, delete in Tally."""
 
 import json
+import math
 import time
 
 import frappe
@@ -12,11 +16,12 @@ from frappe.utils import add_days, cint, flt, getdate, now_datetime, strip_html,
 
 from syncgenie import activity, settings
 from syncgenie.tally import live_sync as tally
+from syncgenie.tally import supplier as suppliers
 from syncgenie.tally.live_sync import TallyError
 from syncgenie.targets import TARGETS, target_fields
 
 ACTIVE = "tally_sync_active_mappings"
-CORE = ("Customer", "Item", "Sales Invoice")
+CORE = ("Customer", "Supplier", "Item", "Sales Invoice")
 HEARTBEAT = "tally_sync_heartbeat"
 ADDRESS = "@address"  # virtual link: the primary address of a Customer, Supplier, ...
 # Worked-out values, offered next to the real fields when the DocType has what they need
@@ -36,10 +41,10 @@ def active_mappings():
 
 
 def _switched_on():
-    """{doctype: [{name, send_on, cancel_in_tally}]} (cached). Asked on every save of every document, so the plan is not looked at here."""
+    """{doctype: [{name, send_on, cancel_in_tally, ...}]} (cached). Asked on every save of every document, so the plan is not looked at here."""
     def load():
         found = {}
-        for m in frappe.get_all("SyncGenie Mapping", filters={"enabled": 1}, fields=["name", "document_type", "send_on", "cancel_in_tally", "target"]):
+        for m in frappe.get_all("SyncGenie Mapping", filters={"enabled": 1}, fields=["name", "document_type", "send_on", "cancel_in_tally", "delete_in_tally", "edit_values", "target"]):
             found.setdefault(m["document_type"], []).append(dict(m))
         return found
     return frappe.cache.get_value(ACTIVE, load) or {}
@@ -54,7 +59,11 @@ def on_event(doc, method=None):
         return
     try:
         mappings = _switched_on()
-        if not mappings or not (doc.doctype in mappings or doc.doctype == "Address") or not settings.live() or not settings.allows("addons"):
+        if not mappings or not (doc.doctype in mappings or doc.doctype == "Address") or not settings.allows("addons"):
+            return
+        if method == "after_delete":
+            return _on_delete(doc)
+        if not settings.live():
             return
     except Exception:
         return  # app is being installed or removed: never block a save
@@ -65,10 +74,59 @@ def on_event(doc, method=None):
                     enqueue(m["name"], link.link_doctype, link.link_name)
     for m in mappings.get(doc.doctype, []):
         if method == "on_cancel":
-            if cint(m["cancel_in_tally"]):
-                enqueue(m["name"], doc.doctype, doc.name, cancel=1)
-        elif method == "on_submit" and m["send_on"] == "Submit" or method == "on_update" and m["send_on"] == "Save" and cint(doc.docstatus) == 0:
+            if TARGETS[m["target"]]["kind"] == "voucher":
+                enqueue(m["name"], doc.doctype, doc.name, cancel=1)  # with the add-on off it only writes that the voucher stays
+        elif method == "on_submit" and m["send_on"] == "Submit" and not cint(m["edit_values"]) or method == "on_update" and m["send_on"] == "Save" and cint(doc.docstatus) == 0:
             enqueue(m["name"], doc.doctype, doc.name)
+
+
+def _on_delete(doc):
+    """after_delete, inside the same database transaction: an error here undoes the delete in ERPNext, so nothing is committed here."""
+    for r in frappe.get_all("SyncGenie Log", filters={"reference_doctype": doc.doctype, "reference_name": doc.name}, pluck="name"):
+        log = frappe.get_doc("SyncGenie Log", r)
+        if log.status == "Failed" and not log.voucher_id or not frappe.db.exists("SyncGenie Mapping", log.mapping):
+            frappe.db.delete("SyncGenie Log", {"name": r})  # never reached Tally: nothing to remember
+            continue
+        mapping = frappe.get_doc("SyncGenie Mapping", log.mapping)
+        if TARGETS[mapping.target]["kind"] != "voucher":
+            continue
+        if not cint(mapping.delete_in_tally) or not cint(mapping.enabled):
+            if log.status != "Cancelled":
+                _history("note", mapping, doc, log.company, log.tally_company, "Deleted in ERPNext only. Its voucher stays in Tally, because Delete in Tally is switched off.",
+                         later=True, how="Deleted in ERPNext", voucher_id=log.voucher_id)
+            continue
+        _delete_in_tally(mapping, doc, log)
+        frappe.db.delete("SyncGenie Log", {"name": r})  # the next document with this number can be sent
+
+
+class NotDeleted(frappe.ValidationError):
+    pass
+
+
+def _delete_in_tally(mapping, doc, log):
+    key = f"{doc.doctype}::{doc.name}::{log.company}"
+    locked = _lock(key, 5)
+    try:
+        if not settings.live():
+            raise TallyError("Live sync is paused. Switch it on in SyncGenie first.")
+        if not locked:
+            raise TallyError("It is being sent right now. Try again in a minute.")
+        target = tally_company(log.company)
+        found = find_voucher(mapping, doc, log, target)
+        xml = text = None
+        if found:
+            xml, text = tally.act_on_voucher(target, found, "Delete", doc.name, getdate(_voucher_date(mapping, doc, log.company)))
+        _history("deleted", mapping, doc, log.company, target, f"Voucher deleted in {target}." if found else f"Its voucher was not found in {target}: already deleted there?",
+                 later=True, how="Deleted in ERPNext", voucher_id=log.voucher_id, details=tally._details("", xml, text).strip())
+    except Exception as e:
+        message = str(e) or type(e).__name__
+        _history("failed", mapping, doc, log.company, log.tally_company, f"Not deleted: {message}", later=True, how="Deleted in ERPNext",
+                 details=tally._details("", getattr(e, "xml", None), getattr(e, "response", None)).strip())
+        frappe.throw(f"{frappe.utils.escape_html(message)}<br><br>{frappe.utils.escape_html(doc.name)} was <b>not</b> deleted in ERPNext. Try again when this is solved.",
+                     NotDeleted, title="Tally did not delete it")
+    finally:
+        if locked:
+            tally._unlock(key)
 
 
 def on_rename(doc, method=None, old=None, new=None, merge=False):
@@ -82,7 +140,7 @@ def on_rename(doc, method=None, old=None, new=None, merge=False):
 
 
 def enqueue(mapping, doctype, name, **kw):
-    frappe.enqueue("syncgenie.engine.run", queue="short", enqueue_after_commit=True, mapping=mapping, doctype=doctype, name=name, **kw)
+    frappe.enqueue("syncgenie.engine.run", queue="short", enqueue_after_commit=True, mapping=mapping, doctype=doctype, name=name, auto=1, **kw)
 
 
 # ================================================================ READING THE DOCUMENT
@@ -98,9 +156,9 @@ def _primary_address(doc):
 class Reader:
     """Reads "customer_name", "customer.gstin", "items.item_code", "items.item_code.gst_hsn_code" or "@address.city"."""
 
-    def __init__(self, doc, company, customers=None):
+    def __init__(self, doc, company, parties=None):
         self.doc, self.company, self.links, self.ledgers = doc, company, {}, None
-        self.customers = customers or {}  # {customer ID: name of its ledger in this Tally company}
+        self.parties = parties or {}  # {("Customer" or "Supplier", ID): name of its ledger in this Tally company}
 
     def table_of(self, path):
         df = frappe.get_meta(self.doc.doctype).get_field(path.split(".")[0])
@@ -136,8 +194,8 @@ class Reader:
         shown = value
         if target == "Account":
             shown = self.ledger(value)
-        elif target == "Customer":
-            shown = self.customers.get(value, value)
+        elif target in ("Customer", "Supplier"):
+            shown = self.parties.get((target, value), value)
         elif target == "Item Group" and not frappe.db.get_value("Item Group", value, "parent_item_group"):
             return ""  # ERPNext's top group is Tally's Primary
         elif target in STRIP:
@@ -181,9 +239,9 @@ def _transform(value, how):
     return value
 
 
-def read_values(mapping, doc, company, customers=None):
+def read_values(mapping, doc, company, parties=None):
     """The Tally record's values for this document. Returns (values, reader)."""
-    reader, fields, values = Reader(doc, company, customers), target_fields(mapping.target), {}
+    reader, fields, values = Reader(doc, company, parties), target_fields(mapping.target), {}
     rows_map = {r.target_field: r for r in mapping.fields_map if r.target_field in fields and (r.source or r.source_type == "Fixed")}
 
     def read(r, row=None):
@@ -218,6 +276,50 @@ def read_values(mapping, doc, company, customers=None):
     if missing:
         raise TallyError(f"Empty in {doc.doctype} {doc.name} but needed by Tally: {', '.join(dict.fromkeys(missing))}.")
     return values, reader
+
+
+def value_form(mapping, doc, company):
+    """For the popup "Change values": the voucher's figures, each number with a box. Returns negative totals (returns) as positive."""
+    values, _reader = read_values(mapping, doc, company)
+    sign, sections = _sign(values), []
+    for s in TARGETS[mapping.target]["sections"]:
+        rows = values.get(s["key"]) or [] if s["table"] else [values]
+        fields = [f for f in s["fields"] if f["key"] != "rate" and any(r.get(f["key"]) not in (None, "") for r in rows)]
+        if rows and fields:
+            sections.append({"key": s["key"], "label": s["label"], "table": s["table"], "fields": [{"key": f["key"], "label": f["label"], "number": int(f["kind"] == "number")} for f in fields],
+                             "rows": [{f["key"]: sign * flt(r.get(f["key"]), 3) if f["kind"] == "number" else str(r.get(f["key"]) or "") for f in fields} for r in rows]})
+    return {"company": company, "sections": sections}
+
+
+def _sign(values):
+    return -1 if flt(values.get("total")) < 0 else 1
+
+
+def change_values(mapping, values, edited):
+    """Put the popup's numbers in. Only the numbers of fields that the mapping fills can change, and no line can be added or left out."""
+    sign = _sign(values)
+    for s in TARGETS[mapping.target]["sections"]:
+        rows, new = values.get(s["key"]) or [] if s["table"] else [values], edited.get(s["key"]) or []
+        if s["key"] in edited and len(rows) != len(new):
+            raise TallyError("This document was changed after the popup was opened. Open it again.")
+        numbers = {f["key"] for f in s["fields"] if f["kind"] == "number"}
+        for row, change in zip(rows, new):
+            for key, value in change.items():
+                if key not in numbers or key not in row:
+                    raise TallyError(f"The field {key} cannot be changed here.")
+                value = float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else math.nan
+                if not math.isfinite(value) or abs(value) > 1e12:
+                    raise TallyError(f"The value of {key} is not a number.")
+                row[key] = sign * value
+            if "amount" in change and row.get("rate"):
+                row["rate"] = None  # worked out again from the amount
+    return values
+
+
+def edited_total(edited):
+    edited = json.loads(edited) if isinstance(edited, str) else edited or {}
+    main = (edited.get("main") or [{}])[0]
+    return abs(flt(main.get("total"), 2)) or abs(flt(sum(flt(r.get("debit")) for r in edited.get("lines") or []), 2)) or None
 
 
 def matches(mapping, doc):
@@ -272,24 +374,49 @@ def context(mapping, doc, action="Create"):
             "discount_ledger": s.discount_ledger or "Discount Allowed", "legacy": s.ledger_format == "Older"}
 
 
-def run(mapping, doctype, name, cancel=0, force=0, old_name=None):
-    """Background job, and the "Send to Tally" button. Returns [{company, status, message}]."""
+def run(mapping, doctype, name, cancel=0, force=0, old_name=None, auto=0, edited=None):
+    """Background job (auto=1), and the Sync button. Returns [{company, status, message}]. Results are in the activity, never in a popup."""
     if not frappe.db.exists("SyncGenie Mapping", mapping) or not frappe.db.exists(doctype, name) or not settings.allows("addons"):
         return []
     m, doc = frappe.get_doc("SyncGenie Mapping", mapping), frappe.get_doc(doctype, name)
     if doc.get("disabled") or not cancel and not matches(m, doc):
         return []
-    results = []
-    for company in companies_for(m, doc) or [None]:
-        results.append(sync(m, doc, company, cancel=cancel, force=force, old_name=old_name))
-    bad = [r for r in results if r["status"] in ("Failed", "Check Tally")]
-    if bad and cint(settings.get().notify_user):
-        try:
-            message = "<br>".join(frappe.utils.escape_html(r["message"]) for r in bad)
-            frappe.publish_realtime("msgprint", {"title": "Not sent to Tally", "indicator": "red", "message": f"{doctype} <b>{frappe.utils.escape_html(name)}</b><br><br>{message}"}, user=frappe.session.user)
-        except Exception:
-            pass  # the log already has it
-    return results
+    companies = companies_for(m, doc) or [None]
+    if auto:  # a company that is not linked does not use Tally: that is no error
+        companies = [c for c in companies if c in settings.linked_companies()]
+    if cancel and not cint(m.cancel_in_tally):
+        return [_stays(m, doc, company) for company in companies]
+    return [sync(m, doc, company, cancel=cancel, force=force, old_name=old_name, edited=edited) for company in companies]
+
+
+def _stays(mapping, doc, company):
+    """Cancelled in ERPNext while the add-on Cancel is off."""
+    for r in frappe.get_all("SyncGenie Log", filters={"reference_doctype": doc.doctype, "reference_name": doc.name, "mapping": mapping.name, "company": company}, fields=["name", "status", "voucher_id", "tally_company"]):
+        if r.status == "Failed" and not r.voucher_id:
+            frappe.delete_doc("SyncGenie Log", r.name, ignore_permissions=True, force=True)  # it never reached Tally, and will not
+        elif r.status != "Cancelled":
+            _history("note", mapping, doc, company, r.tally_company, "Cancelled in ERPNext only. Its voucher stays in Tally, because Cancel in Tally is switched off.",
+                     how="Cancelled in ERPNext", voucher_id=r.voucher_id)
+    return {"company": company, "status": "Skipped", "message": "Cancel in Tally is switched off for this doctype."}
+
+
+def find_voucher(mapping, doc, log, target):
+    """This document's voucher in Tally, or None. The Master ID alone is not trusted: type and number (or our own remote ID, or at
+    least the date) have to match too, so that another voucher is never cancelled or deleted."""
+    values = read_values(mapping, doc, log.company)[0]
+    day, vtype = getdate(values["date"]), TARGETS[mapping.target]["vtype"].casefold()
+    remote, number, known = context(mapping, doc)["remote_id"], str(values.get("number") or doc.name).casefold(), str(log.voucher_id or "")
+    named = lambda v: v["type"].casefold() == vtype and (v["remote_id"] == remote or v["number"].casefold() == number)
+    today_ = tally._day_vouchers(target, day, day)
+    found = [v for v in today_ if (v["id"] == known and v["type"].casefold() == vtype if known else named(v))]
+    if not found and known.isdigit():  # its date was changed in Tally
+        other = tally._day_vouchers(target, getdate(f"{day.year - 1}-01-01"), getdate(f"{day.year + 1}-12-31"), master_id=known)
+        found = [v for v in other if named(v)]
+        if other and not found:
+            raise TallyError(f"Voucher id {known} in '{target}' is not {doc.name} any more ({other[0]['type']} {other[0]['number']}). Nothing was changed. Correct it in Tally by hand.")
+    if len(found) > 1:
+        raise TallyError(f"'{target}' has {len(found)} vouchers for {doc.name}. Nothing was changed. Correct them in Tally by hand.")
+    return found[0] if found else None
 
 
 def get_log(mapping, doc, company):
@@ -314,8 +441,8 @@ def _lock(key, seconds=30):
     return False
 
 
-def sync(mapping, doc, company, cancel=0, force=0, old_name=None, chain=()):
-    """One document into one Tally company."""
+def sync(mapping, doc, company, cancel=0, force=0, old_name=None, chain=(), edited=None):
+    """One document into one Tally company. edited: the popup's values; None = those of the last try, if there were any."""
     voucher = TARGETS[mapping.target]["kind"] == "voucher"
     key = f"{doc.doctype}::{doc.name}::{company}"
     if not _lock(key):
@@ -333,22 +460,33 @@ def sync(mapping, doc, company, cancel=0, force=0, old_name=None, chain=()):
                 return {"company": company, "status": "Check Tally", "message": log.message or "The last try may have reached Tally. Check there first."}
             if log.status == "Success" and not force and not cint(mapping.update_existing):
                 return {"company": company, "status": "Skipped", "message": "Already in Tally."}
-        if cancel and log.status != "Success":
+        if cancel and voucher and log.status in ("Queued", "Failed") and not log.voucher_id:
+            frappe.delete_doc("SyncGenie Log", log.name, ignore_permissions=True, force=True)  # nothing to send any more
+            frappe.db.commit()
             return {"company": company, "status": "Skipped", "message": "It was never sent to Tally."}
+        if cancel and log.status == "Cancelled":
+            return {"company": company, "status": "Skipped", "message": "It is cancelled in Tally already."}
+        if voucher and edited is not None:
+            log.edited = json.dumps(edited) if edited else ""
+        changed = json.loads(log.edited or "{}") if voucher and cint(mapping.edit_values) else {}
 
         _save(log, attempts=cint(log.attempts) + 1, last_attempt=now_datetime(), can_retry=0)
         target = tally_company(company)
         log.tally_company = target
-        if voucher:
-            action = "Cancel" if cancel else "Alter" if log.status == "Success" and not force else "Create"
-            if cancel:
-                xml = (f'<VOUCHER DATE="{getdate(_voucher_date(mapping, doc, company)).strftime("%d-%b-%Y")}" TAGNAME="MASTER ID" TAGVALUE="{tally.esc(log.voucher_id)}" '
-                       f'VCHTYPE="{TARGETS[mapping.target]["vtype"]}" ACTION="Cancel"><NARRATION>Cancelled in ERPNext: {tally.esc(doc.name)}</NARRATION></VOUCHER>')
-            else:
-                xml, needed, reader = render(mapping, doc, company, action)
-                customers = make_ready(needed, reader, mapping, company, target, chain)
-                if customers:
-                    xml = render(mapping, doc, company, action, customers)[0]
+        if voucher and cancel:
+            found, request, response = find_voucher(mapping, doc, log, target), None, None
+            if found and not found["cancelled"]:
+                request, response = tally.act_on_voucher(target, found, "Cancel", doc.name, getdate(_voucher_date(mapping, doc, company)))
+            done = f"Voucher cancelled in {target}." if found else f"Its voucher was not found in {target}, so there was nothing to cancel."
+            _history("cancelled" if found else "note", mapping, doc, company, target, done, how="Cancelled in ERPNext", voucher_id=found["id"] if found else log.voucher_id,
+                     details=tally._details("", request, response).strip())
+            _save(log, status="Cancelled", action="Cancel", message=done, voucher_id=found["id"] if found else log.voucher_id, request=request or log.request, response=response or log.response)
+        elif voucher:
+            action = "Alter" if log.status == "Success" and not force else "Create"
+            xml, needed, reader = render(mapping, doc, company, action, edited=changed)
+            parties = make_ready(needed, reader, mapping, company, target, chain)
+            if parties:
+                xml = render(mapping, doc, company, action, parties, changed)[0]
             _save(log, status="Sending", action=action, message="Sent, waiting for Tally's reply.")
             sending = True
             request = tally.import_envelope(target, "Vouchers", xml)
@@ -358,10 +496,11 @@ def sync(mapping, doc, company, cancel=0, force=0, old_name=None, chain=()):
             result = tally.parse_import_response(response)
             if not result["ok"]:
                 raise TallyError(result["error"], request, response)
-            done = {"Create": "Voucher created", "Alter": "Voucher updated", "Cancel": "Voucher cancelled"}[action]
-            _history({"Create": "created", "Alter": "altered", "Cancel": "cancelled"}[action], mapping, doc, company, target, f"{done} in {target}.",
-                     voucher_id=str(result.get("lastvchid") or "") or log.voucher_id, details=tally._details("", request, response).strip())
-            _save(log, status="Cancelled" if cancel else "Success", message=f"{done} in {target}.", voucher_id=str(result.get("lastvchid") or "") or log.voucher_id, response=response)
+            done = {"Create": "Voucher created", "Alter": "Voucher updated"}[action]
+            total = edited_total(changed)
+            _history({"Create": "created", "Alter": "altered"}[action], mapping, doc, company, target, f"{done} in {target}{', with the values changed in the popup' if changed else ''}.",
+                     **({"amount": total} if total else {}), **({"how": "Sync button"} if cint(mapping.edit_values) else {}), voucher_id=str(result.get("lastvchid") or "") or log.voucher_id, details=tally._details("", request, response).strip())
+            _save(log, status="Success", message=f"{done} in {target}.", voucher_id=str(result.get("lastvchid") or "") or log.voucher_id, response=response)
         else:
             if cancel:
                 return {"company": company, "status": "Skipped", "message": "Masters are not cancelled in Tally."}
@@ -397,13 +536,15 @@ def _voucher_date(mapping, doc, company):
 def _history(action, mapping, doc, company, target, message, **more):
     party = next((doc.get(f) for f in ("customer_name", "supplier_name", "party_name", "customer", "supplier", "party") if doc.get(f)), None)
     amount = next((flt(doc.get(f), 2) for f in ("base_rounded_total", "base_grand_total", "base_paid_amount", "total_debit", "total_amount") if flt(doc.get(f))), None)
-    activity.add(action=action, document_type=doc.doctype, document=doc.name, party=party, company=company, tally_company=target, message=message[:2000],
-                 amount=abs(amount) if amount and action == "created" and TARGETS[mapping.target]["kind"] == "voucher" else None,
-                 how={"Save": "Saved in ERPNext", "Submit": "Submitted in ERPNext"}.get(mapping.send_on, "Send to Tally button") if action != "cancelled" else "Cancelled in ERPNext", **more)
+    entry = {"amount": abs(amount) if amount and action == "created" and TARGETS[mapping.target]["kind"] == "voucher" else None,
+             "how": frappe.flags.get("tally_button") or {"Save": "Saved in ERPNext", "Submit": "Submitted in ERPNext"}.get(mapping.send_on, "Sync button"), **more}
+    activity.add(action=action, document_type=doc.doctype, document=doc.name, party=party, company=company, tally_company=target, message=message[:2000], **entry)
 
 
-def render(mapping, doc, company, action="Create", customers=None):
-    values, reader = read_values(mapping, doc, company, customers)
+def render(mapping, doc, company, action="Create", parties=None, edited=None):
+    values, reader = read_values(mapping, doc, company, parties)
+    if edited:
+        values = change_values(mapping, values, edited)
     spec = TARGETS[mapping.target]
     xml, needed = spec["build"](spec, values, context(mapping, doc, action))
     if spec["kind"] == "voucher":
@@ -440,37 +581,44 @@ LABEL = {"Ledger": "ledger", "StockItem": "stock item", "Unit": "unit", "StockGr
 
 def make_ready(needed, reader, mapping, company, target, chain):
     """Everything the record points to must exist in Tally. Creates what it can, then names what is missing.
-    Returns {customer ID: ledger name} for the customers whose ledger has another name than their ID."""
-    missing, customers = [], {}
+    Returns {(doctype, ID): ledger name} for the customers and suppliers whose ledger has another name than their ID."""
+    missing, parties, whys = [], {}, []
     for tally_type, names in needed.items():
-        ids = {str(n): reader.links[str(n).lower()][1] for n in names if n and reader.links.get(str(n).lower(), ("",))[0] == "Customer"} if tally_type == "Ledger" else {}
+        ids = {str(n): reader.links[str(n).lower()] for n in names if n and reader.links.get(str(n).lower(), ("",))[0] in ("Customer", "Supplier")} if tally_type == "Ledger" else {}
         have = tally.fetch_ledgers(target) if ids else tally.fetch_names(tally_type, target)
-        for name, customer in sorted(ids.items()):
-            ledger = tally.customer_ledger(customer, have)
+        for name, (kind, party) in sorted(ids.items()):
+            look = lambda: tally.customer_ledger(party, have) if kind == "Customer" else suppliers.find_ledger(frappe.get_doc("Supplier", party), have)[0]
+            ledger = look()
             if not ledger and cint(mapping.create_missing):
-                tally.upsert_customer_ledger(frappe.get_doc("Customer", customer), target)
+                doc = frappe.get_doc(kind, party)
+                if kind == "Customer":
+                    tally.upsert_customer_ledger(doc, target)
+                elif not tally.enabled("suppliers"):
+                    whys.append(f"Supplier '{party}' is not in Tally: switch on Suppliers under Doctypes in SyncGenie, or create this ledger in Tally.")
+                elif suppliers.not_approved(doc):
+                    whys.append(suppliers.not_approved(doc))
+                else:
+                    suppliers.upsert(doc, target)
                 have = tally.fetch_ledgers(target)
-                ledger = tally.customer_ledger(customer, have)
+                ledger = look()
             if not ledger:
                 missing.append(f"ledger '{name}'")
-            elif ledger != customer:
-                customers[customer] = ledger
+            elif ledger != party:
+                parties[kind, party] = ledger
         for name in sorted(str(n) for n in names if n and str(n) not in ids and str(n).lower() not in have):
             if cint(mapping.create_missing) and _create_missing(tally_type, name, reader, company, target, chain):
                 continue
             missing.append(f"{LABEL.get(tally_type, tally_type)} '{name}'")
     if missing:
         todo = "Create it in Tally, or change the name in SyncGenie."
-        suppliers = [str(n) for n in needed.get("Ledger", ()) if n and reader.links.get(str(n).lower(), ("",))[0] == "Supplier" and f"ledger '{n}'" in missing]
         accounts = [reader.links[str(n).lower()][1] for n in needed.get("Ledger", ()) if n and reader.links.get(str(n).lower(), ("",))[0] == "Account" and f"ledger '{n}'" in missing]
         if accounts:
             todo = f"Open Ledgers in SyncGenie and choose the Tally ledger for the ERPNext account '{accounts[0]}', or create it in Tally."
             if any(frappe.get_cached_value("Account", a, "account_type") == "Stock Received But Not Billed" for a in accounts):
                 todo += " ERPNext books bought stock items on this account; in Tally it is usually your purchase ledger."
-        if suppliers:
-            todo = f"Supplier '{suppliers[0]}' is not in Tally: switch on Suppliers under Doctypes in SyncGenie, or create this ledger in Tally."
+        todo = whys[0] if whys else todo
         raise TallyError(f"Missing in Tally company '{target}': {', '.join(missing)}. {todo}")
-    return customers
+    return parties
 
 
 def _create_missing(tally_type, name, reader, company, target, chain):
@@ -508,7 +656,7 @@ def retry_failed():
     """Every 10 minutes: send failed documents again, oldest first. Stops while Tally is not reachable."""
     s = settings.get()
     tally._cache().hset(HEARTBEAT, "retry", str(now_datetime())[:19])  # shown on the System check page
-    if not s.tally_url or not settings.live():
+    if not settings.connected() or not settings.live():
         return
     frappe.flags.tally_retry = 1
     try:
@@ -521,11 +669,11 @@ def _retry(s):
     if tally.enabled("invoices"):  # always: the user was told that these go by themselves
         tally.check_lost_replies()
         tally.retry_cancels()
-    for doctype, feature in (("Customer", "customers"), ("Item", "items")):
+    for doctype, feature in (("Customer", "customers"), ("Supplier", "suppliers"), ("Item", "items")):
         for name in tally.failed_names(doctype) if tally.enabled(feature) and cint(s.auto_retry) else []:
             if not frappe.db.exists(doctype, name):
                 tally.set_status(doctype, name, "Synced")  # deleted in ERPNext
-            elif tally._run(doctype, name).get("fatal"):
+            elif tally._run(doctype, name, retry=True).get("fatal"):
                 return  # Tally is not reachable: next round
     if tally.enabled("invoices"):
         tally.retry_pending_invoices()  # after the customers they may be waiting for
@@ -537,9 +685,17 @@ def _retry(s):
         if not frappe.db.exists("SyncGenie Mapping", {"name": r["mapping"], "enabled": 1}) or not frappe.db.exists(r["reference_doctype"], r["reference_name"]):
             frappe.db.set_value("SyncGenie Log", r["name"], "can_retry", 0)
             continue
-        result = sync(frappe.get_doc("SyncGenie Mapping", r["mapping"]), frappe.get_doc(r["reference_doctype"], r["reference_name"]), r["company"])
+        result = again(r["mapping"], frappe.get_doc(r["reference_doctype"], r["reference_name"]), r["company"])
         if result.get("fatal"):
             break
+
+
+def again(mapping, doc, company, force=0):
+    """The same step once more: a cancelled document is cancelled in Tally, any other one is sent."""
+    m = frappe.get_doc("SyncGenie Mapping", mapping)
+    if cint(doc.docstatus) == 2 and TARGETS[m.target]["kind"] == "voucher":
+        return sync(m, doc, company, cancel=1) if cint(m.cancel_in_tally) else _stays(m, doc, company)
+    return sync(m, doc, company, force=force)
 
 
 def clear_old_logs():

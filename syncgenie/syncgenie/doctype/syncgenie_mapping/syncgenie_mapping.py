@@ -23,6 +23,8 @@ class SyncGenieMapping(Document):
             frappe.throw(_("{0} is never submitted. Send it on save instead.").format(self.document_type))
         if voucher and self.send_on == "Save" and meta.is_submittable:
             frappe.throw(_("Send {0} on submit, so drafts never reach the books.").format(self.document_type))
+        if not voucher:  # a master has no figures to change, and is never cancelled
+            self.cancel_in_tally = self.delete_in_tally = self.edit_values = 0
         fields, seen = target_fields(self.target), set()
         for r in self.fields_map:
             if r.target_field not in fields or r.target_field in seen:

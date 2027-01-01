@@ -5,22 +5,23 @@ import re
 
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cint, get_url
 
-from syncgenie import __version__, activity, check, engine, install, settings
+from syncgenie import __version__, activity, check, connector, engine, install, settings
 from syncgenie.tally import dashboard
 from syncgenie.tally import live_sync as tally
 from syncgenie.tally.live_sync import TallyError
-from syncgenie.targets import TARGETS, public_catalogue, target_fields
+from syncgenie.targets import TARGETS, public_catalogue
 from syncgenie.templates import TEMPLATES
 
 ROLES = ("System Manager", "SyncGenie Manager")
 DASHBOARD_ROLES = dashboard.PAGE_ROLES
 LAYOUT = ("Section Break", "Column Break", "Tab Break", "HTML", "Button", "Heading", "Fold", "Image", "Password", "Signature", "Geolocation", "Table", "Table MultiSelect")
 HIDDEN_MODULES = ("Core", "Custom", "Desk", "Email", "Automation", "Printing", "Website", "Workflow", "Integrations", "Social", "SyncGenie")
-SETTING_FIELDS = ("enabled", "tally_url", "timeout", "auto_retry", "max_attempts", "keep_logs_days", "notify_user", "round_off_ledger", "discount_ledger", "godown", "ledger_format",
+SETTING_FIELDS = ("enabled", "tally_url", "timeout", "auto_retry", "max_attempts", "keep_logs_days", "round_off_ledger", "discount_ledger", "godown", "ledger_format",
                   "customer_group", "sales_voucher_type", "credit_note_voucher_type", "keep_history_days", "sync_customers", "sync_items", "sync_invoices", "customer_companies", "rename_items", "tally_place",
-                  "items_everywhere", "return_from_tally")
+                  "items_everywhere", "return_from_tally", "connect_by", "sync_suppliers", "supplier_group", "supplier_approved_state", "invoice_cancel", "invoice_delete", "invoice_edit")
+ADDONS = ("cancel_in_tally", "delete_in_tally", "edit_values")  # of a mapping; of sales invoices: invoice_cancel, invoice_delete, invoice_edit
 
 
 def has_app_permission():
@@ -50,7 +51,7 @@ def start():
     """What the page needs before its first screen."""
     frappe.only_for(DASHBOARD_ROLES)
     s, linked = settings.get(), settings.linked_companies()
-    return {"manager": is_manager(), "may_resend": bool({*ROLES, "Accounts Manager"} & set(frappe.get_roles())), "live": cint(s.enabled), "plan": settings.plan(), "ready": bool(s.tally_url and linked), "version": __version__, "user": _me(),
+    return {"manager": is_manager(), "may_resend": bool({*ROLES, "Accounts Manager"} & set(frappe.get_roles())), "live": cint(s.enabled), "plan": settings.plan(), "ready": bool(settings.connected() and linked), "version": __version__, "user": _me(),
             "companies": [c for c in frappe.get_list("Company", pluck="name", order_by="name asc", limit_page_length=0) if c in linked]}
 
 
@@ -79,9 +80,12 @@ def send_again(doctype, name, log=""):
     settings.need_live()
     if log:
         settings.need("addons")
-        return engine.sync(frappe.get_doc("SyncGenie Mapping", d.mapping), doc, d.company)
-    if doctype in ("Customer", "Item"):
+        frappe.flags.tally_button = "Sync button"
+        return engine.again(d.mapping, doc, d.company)
+    if doctype in ("Customer", "Supplier", "Item"):
         r = tally._run(doctype, name)
+        if r.get("skipped"):
+            return {"status": "Skipped", "message": r["skipped"]}
         return {"status": "Success" if r.get("ok") else "Failed", "message": r.get("company_error") or r.get("error") or tally.last_error(doctype, name) or _("{0} is in Tally.").format(name)}
     if doctype != "Sales Invoice":
         frappe.throw(_("Open the document and send it from there."))
@@ -107,9 +111,9 @@ def _send_waiting(doc):
             return {"status": "Success", "message": _("{0} had reached Tally: voucher ID {1}. It was not sent again.").format(doc.name, found["voucher_id"])}
         return {"status": "Failed", "message": _("{0} is not in Tally. Open it and press Sync again.").format(doc.name)}
     raw = store.hget(tally._PENDING_KEY, doc.name)
-    if not raw:
+    if not raw and settings.addon("invoice_edit"):
         return {"status": "Failed", "message": _("Open {0} and press Sync.").format(doc.name)}
-    data = json.loads(raw)
+    data = json.loads(raw) if raw else {"auto": 1, "how": "Sync button"}
     data.pop("_user", None)
     r = tally._push_configured(doc, data, from_queue=True)
     if r.get("queued"):
@@ -148,7 +152,8 @@ def bootstrap():
     s, linked = settings.get(), {r.company: r for r in settings.get().get("companies") or []}
     companies = frappe.get_all("Company", fields=["name", "abbr"], order_by="name")
     return {
-        "settings": {f: s.get(f) for f in SETTING_FIELDS}, "server_ip": check.tailscale_ip(),
+        "settings": {f: s.get(f) for f in SETTING_FIELDS}, "server_ip": check.tailscale_ip(), "connector": connector.status(), "server": _server(),
+        "deal_field": tally.deal_field() or "", "supplier_states": _supplier_states(),
         "companies": [{"company": c["name"], "abbr": c["abbr"], "tally_company": (linked[c["name"]].tally_company or "") if c["name"] in linked else "",
                        "enabled": cint(linked[c["name"]].enabled) if c["name"] in linked else 0,
                        "new_items": cint(linked[c["name"]].new_items) if c["name"] in linked else 1} for c in companies],
@@ -158,9 +163,27 @@ def bootstrap():
     }
 
 
+def _server():
+    """The ERP side, for the Connection page."""
+    versions = {}
+    for app in ("erpnext", "frappe"):
+        try:
+            versions[app] = str(frappe.get_attr(f"{app}.__version__"))
+        except Exception:
+            versions[app] = ""
+    return {"site": get_url(), **versions}
+
+
+def _supplier_states():
+    """The states of the Supplier workflow, to choose the approved ones from. [] = this site has none."""
+    flow = frappe.db.get_value("Workflow", {"document_type": "Supplier", "is_active": 1}, "name")
+    return list(dict.fromkeys(frappe.get_all("Workflow Document State", filters={"parent": flow, "parenttype": "Workflow"}, pluck="state", order_by="idx asc"))) if flow else []
+
+
 def mapping_list():
-    rows = frappe.get_all("SyncGenie Mapping", fields=["name", "title", "enabled", "document_type", "target", "send_on", "template"], order_by="creation asc")
-    return [{**r, "target_label": TARGETS[r["target"]]["label"], "group": TARGETS[r["target"]]["group"], "tested": TARGETS[r["target"]]["tested"]}
+    rows = frappe.get_all("SyncGenie Mapping", fields=["name", "title", "enabled", "document_type", "target", "send_on", "template", *ADDONS], order_by="creation asc")
+    rows = [r for r in rows if r["document_type"] not in engine.CORE]  # a Supplier mapping of an older version: built in now
+    return [{**r, "voucher": int(TARGETS[r["target"]]["kind"] == "voucher"), "target_label": TARGETS[r["target"]]["label"], "group": TARGETS[r["target"]]["group"], "tested": TARGETS[r["target"]]["tested"]}
             for r in rows if r["target"] in TARGETS]
 
 
@@ -168,6 +191,8 @@ def mapping_list():
 def save_settings(values=None, companies=None, ledger_map=None):
     only_managers()
     s = frappe.get_doc(settings.SETTINGS)
+    if any(cint(v) and not cint(s.get(k)) for k, v in (frappe.parse_json(values) or {}).items() if k in ("invoice_cancel", "invoice_delete", "invoice_edit")):
+        settings.need("addons")
     for key, value in (frappe.parse_json(values) or {}).items():
         if key in SETTING_FIELDS:
             s.set(key, value.strip() if isinstance(value, str) else value)
@@ -184,8 +209,9 @@ def save_settings(values=None, companies=None, ledger_map=None):
     if cint(s.items_everywhere) and linked and not any(cint(c.new_items) for c in linked):
         frappe.throw(_("New items go to several companies: tick at least one linked company under Doctypes > Items, or switch that off."))
     if cint(s.enabled):
-        if install.earlier_app():
-            frappe.throw(_("The earlier app tally_sync is still installed on this site, so every document would go to Tally twice. Uninstall it first, then switch live sync on."))
+        other = install.earlier_app()
+        if other:
+            frappe.throw(_("The app {0} is still installed on this site and sends the same documents, so everything would go to Tally twice. Uninstall it, or remove its live_sync lines from its hooks.py and run bench migrate. Then switch live sync on.").format(other))
         install.move_over()
     s.save()
     return {"ok": True}
@@ -320,7 +346,7 @@ def from_template(key):
     conditions = [c for c in t["conditions"] if _path_ok(t["document_type"], c["field"])]
     voucher = TARGETS[t["target"]]["kind"] == "voucher"
     return {"title": t["title"], "document_type": t["document_type"], "target": t["target"], "send_on": t["send_on"], "enabled": 0, "template": key,
-            "update_existing": t.get("update_existing", 0 if voucher else 1), "create_missing": 1, "cancel_in_tally": 0,
+            "update_existing": t.get("update_existing", 0 if voucher else 1), "create_missing": 1, "cancel_in_tally": 0, "delete_in_tally": 0, "edit_values": 0,
             "company_mode": t.get("company_mode", "From the document"), "conditions": json.dumps(conditions), "fields_map": rows}
 
 
@@ -365,10 +391,10 @@ def auto_map(doctype, target):
     voucher = TARGETS[target]["kind"] == "voucher"
     return {"title": f"{meta.name} to {TARGETS[target]['label']}", "document_type": doctype, "target": target, "enabled": 0, "template": "",
             "send_on": "Save" if not voucher else "Submit" if meta.is_submittable else "Manual", "update_existing": 0 if voucher else 1, "create_missing": 1,
-            "cancel_in_tally": 0, "company_mode": "From the document", "conditions": "[]", "fields_map": rows}
+            "cancel_in_tally": 0, "delete_in_tally": 0, "edit_values": 0, "company_mode": "From the document", "conditions": "[]", "fields_map": rows}
 
 
-MAPPING_FIELDS = ("title", "enabled", "document_type", "target", "send_on", "update_existing", "create_missing", "cancel_in_tally", "company_mode", "conditions", "template")
+MAPPING_FIELDS = ("title", "enabled", "document_type", "target", "send_on", "update_existing", "create_missing", *ADDONS, "company_mode", "conditions", "template")
 
 
 @frappe.whitelist()
@@ -411,6 +437,20 @@ def toggle_mapping(name, enabled):
         settings.need("addons")
     m = frappe.get_doc("SyncGenie Mapping", name)
     m.enabled = cint(enabled)
+    m.save()
+    return mapping_list()
+
+
+@frappe.whitelist(methods=["POST"])
+def set_addon(name, addon, on):
+    """One add-on of one doctype: cancel in Tally, delete in Tally, or change values before sending."""
+    only_managers()
+    if addon not in ADDONS:
+        frappe.throw(_("There is no such add-on."))
+    if cint(on):
+        settings.need("addons")
+    m = frappe.get_doc("SyncGenie Mapping", name)
+    m.set(addon, cint(on))
     m.save()
     return mapping_list()
 
@@ -487,7 +527,8 @@ def retry(name, force=0):
     only_managers()
     settings.need("addons")
     d = frappe.get_doc("SyncGenie Log", name)
-    return engine.sync(frappe.get_doc("SyncGenie Mapping", d.mapping), frappe.get_doc(d.reference_doctype, d.reference_name), d.company, force=cint(force))
+    frappe.flags.tally_button = "Sync button"
+    return engine.again(d.mapping, frappe.get_doc(d.reference_doctype, d.reference_name), d.company, force=cint(force))
 
 
 @frappe.whitelist()
@@ -507,19 +548,43 @@ def document_state(doctype, name):
     first = lambda *states: next((l for l in logs if l.status in states), None)
     bad, busy, done = first("Failed", "Check Tally"), first("Queued", "Sending"), first("Success", "Cancelled")
     log = bad or busy or done or {}
-    return {"applies": bool(mine), "state": "failed" if bad else "sending" if busy else {"Success": "synced", "Cancelled": "cancelled"}[done.status] if done else "",
+    edit = any(cint(m["edit_values"]) for m in engine.active_mappings().get(doctype, []) if m["name"] in mine)
+    return {"applies": bool(mine), "edit": int(edit), "state": "failed" if bad else "sending" if busy else {"Success": "synced", "Cancelled": "cancelled"}[done.status] if done else "",
             "message": log.get("message") or "", "company": log.get("tally_company") or "", "voucher_id": log.get("voucher_id") or "",
             "again": bool(bad and cint(bad.can_retry) and cint(settings.get().auto_retry))}
 
 
+@frappe.whitelist()
+def send_form(doctype, name):
+    """The popup "Change values" of a mapped document: [{mapping, title, target, company, sections}]. Sends nothing."""
+    doc = frappe.get_doc(doctype, name)
+    doc.check_permission("submit" if frappe.get_meta(doctype).is_submittable else "write")
+    settings.need("addons")
+    forms = []
+    for row in engine.active_mappings().get(doctype, []):
+        m = frappe.get_doc("SyncGenie Mapping", row["name"])
+        if cint(m.edit_values) and engine.matches(m, doc):
+            for company in engine.companies_for(m, doc):
+                try:
+                    forms.append({"mapping": m.name, "title": m.title, "target": TARGETS[m.target]["label"], "tally_company": settings.linked_companies().get(company) or "", **engine.value_form(m, doc, company)})
+                except TallyError as e:
+                    frappe.throw(str(e))
+    return forms
+
+
 @frappe.whitelist(methods=["POST"])
-def send(doctype, name):
-    """The "Sync" button on the form of a mapped document: anyone who may submit (or save) the document may use it."""
+def send(doctype, name, values=None):
+    """The "Sync" button on the form of a mapped document: anyone who may submit (or save) the document may use it.
+    values: {mapping: {section: [{field: number}]}} from the popup, only for a mapping with the add-on "Change values"."""
     doc = frappe.get_doc(doctype, name)
     doc.check_permission("submit" if frappe.get_meta(doctype).is_submittable else "write")
     settings.need_live()
     settings.need("addons")
-    results = []
+    results, values = [], frappe.parse_json(values) or {}
+    frappe.flags.tally_button = "Sync button"
     for m in engine.active_mappings().get(doctype, []):
-        results += engine.run(m["name"], doctype, name)
+        edited = values.get(m["name"])
+        if edited and not cint(m["edit_values"]):
+            frappe.throw(_("Changing values is switched off for this doctype. Reload the page, then press Sync again."))
+        results += engine.run(m["name"], doctype, name, edited=edited or ({} if cint(m["edit_values"]) else None))
     return results or [{"status": "Skipped", "message": _("No mapping applies to this document.")}]

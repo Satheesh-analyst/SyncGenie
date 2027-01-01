@@ -1,14 +1,18 @@
 """Connection to TallyPrime, and the sync of the core documents:
 
     Customer (with addresses, contacts, bank accounts)  ->  Ledger under Sundry Debtors, on save
-    Item                                                ->  Stock Item with its unit and stock group, on save
-    Sales Invoice, Credit Note                          ->  Voucher, only from the Sync button's popup
-    Cancelled / deleted in ERPNext                      ->  cancelled / deleted in Tally
+    Supplier (the same details)                         ->  Ledger under Sundry Creditors, on save: supplier.py
+    Item                                                ->  Stock Item with its unit and stock group, when it is new
+    Sales Invoice, Credit Note                          ->  Voucher, on submit, with ERPNext's own figures
+  Add-ons, each with its own switch:
+    Change values                                       ->  not on submit, but from the Sync button's popup
+    Cancel, Delete                                      ->  cancelled / deleted in Tally too
 
 events.py calls handle(doc). Settings come from the SyncGenie Settings screen (conf), what must never be
 forgotten is kept by memory.py, and the history is written by activity.py. engine.py uses this file's connection
 to Tally for every other document type."""
 
+import datetime
 import functools
 import html
 import json
@@ -34,18 +38,21 @@ DEFAULTS = {
     "tally_ledger_format": "new",
     "tally_timeout": 30,
     "tally_sync_customers": 1,
+    "tally_sync_suppliers": 1,
+    "tally_supplier_group": "Sundry Creditors",
     "tally_sync_items": 1,
     "tally_sync_invoices": 1,
     # ERPNext company -> Tally company, matched on the start of the name, so "ABC TRADERS" finds
     # "ABC TRADERS PVT LTD - FY 2026-27" and next year's company too. Set in SyncGenie > Link companies.
     "tally_company_match": {},
-    # Sales Invoice goes to Tally only from the Sync button (push_configured_invoice).
-    # 1 = also send automatically on submit (old behaviour).
-    "tally_invoice_auto_sync": 0,
+    # Add-ons of sales invoices and credit notes. edit = 1: not sent on submit, but from the popup of the Sync button
+    "tally_invoice_cancel": 0,
+    "tally_invoice_delete": 0,
+    "tally_invoice_edit": 0,
     "tally_rename_items": 1,
     # The popup of a credit note starts with the figures its sales invoice holds in Tally
     "tally_return_values": 1,
-    # Which Tally companies get a customer: "lead" = the company of the customer's Lead, "all" = every linked company
+    # Which Tally companies get a customer: "lead" = the company of the customer's Lead, "deal" = of its CRM Deal, "all" = every linked company
     "tally_customer_rule": "lead",
 }
 
@@ -80,15 +87,15 @@ def get_url():
     url = conf("tally_url")
     if not url:
         raise TallyError(
-            "The Tally address is not set. Set it in SyncGenie > Settings.",
+            "The Tally address is not set. Set it in SyncGenie > Setup > Connection.",
             fatal=True,
         )
     return url.rstrip("/")
 
 
 def enabled(feature):
-    """feature: customers / items / invoices. Also off when tally_url is not set."""
-    return bool(conf("tally_url")) and bool(int(conf(f"tally_sync_{feature}") or 0))
+    """feature: customers / suppliers / items / invoices. Also off when no way to Tally is set up."""
+    return bool(conf("tally_connected")) and bool(int(conf(f"tally_sync_{feature}") or 0))
 
 
 def _company_map():
@@ -256,6 +263,11 @@ def _clean(text):
 
 
 def post(xml):
+    """The only way to Tally: through the connector and its key, or straight to the address."""
+    if cint(conf("tally_by_key")):
+        from syncgenie.connector import send
+
+        return send(xml, getattr(_turn, "timeout", None) or int(conf("tally_timeout")))
     url = get_url()
     try:
         response = requests.post(
@@ -314,6 +326,44 @@ def import_masters(body, company):
     xml = import_envelope(company, "All Masters", body)
     text = post(xml)
     return parse_import_response(text), xml, text
+
+
+def _only_ignored(result):
+    return result["ignored"] > 0 and not (result["errors"] or result["exceptions"] or result["line_errors"])
+
+
+def alter_ledger(body, company, ledger):
+    """Update a ledger that is in Tally. When Tally's own import setting is "Ignore duplicates", it skips every update
+    without an error. Then the update is sent once more with "Modify with new data", for this request only, and only for a
+    ledger without an opening balance: Tally does not document what that setting does to one."""
+    result, xml, text = import_masters(body, company)
+    if result["ok"] or not _only_ignored(result):
+        return result, xml, text
+    setting = ('In Tally: Alt+O (Import) > Masters, "Behaviour of import if master already exists" must not be "Ignore duplicates".')
+    if _has_opening_balance(ledger, company):
+        result["error"] = (f"Tally ignored the update of ledger '{ledger}'. The ledger is there, but without the new details. It has an "
+                           f"opening balance, so the update was not forced. {setting}")
+        return result, xml, text
+    xml = import_envelope(company, "All Masters", body).replace(
+        "</SVCURRENTCOMPANY>", "</SVCURRENTCOMPANY><IMPORTDUPS>@@DUPMODIFY</IMPORTDUPS>", 1)
+    text = post(xml)
+    result = parse_import_response(text)
+    if not result["ok"] and _only_ignored(result):
+        result["error"] = f"Tally ignored the update of ledger '{ledger}'. The ledger is there, but without the new details. {setting}"
+    return result, xml, text
+
+
+def _has_opening_balance(ledger, company):
+    """Asked in two ways. Not readable = True, to be safe."""
+    try:
+        rows = fetch_objects("Ledger", ["OpeningBalance"], company)
+        found = [r["openingbalance"] for r in rows if r["name"].lower() == ledger.lower()]
+        if not found:
+            return True
+        found += re.findall(r"<OPENINGBALANCE[^>]*>([^<]*)</OPENINGBALANCE>", _read_ledger(ledger, company))
+        return any(re.search(r"[1-9]", value) for value in found)
+    except Exception:
+        return True
 
 
 def list_open_companies():
@@ -466,50 +516,49 @@ def log_failure(title, error, previous_error=None, reference_doctype=None, refer
 
 # ================================================================ ENTRY POINT: every hook calls handle()
 
-FEATURE = {"Customer": "customers", "Address": "customers", "Contact": "customers", "Bank Account": "customers", "Item": "items", "Sales Invoice": "invoices"}
+FEATURE = {"Customer": "customers", "Supplier": "suppliers", "Address": "customers", "Contact": "customers", "Bank Account": "customers", "Item": "items", "Sales Invoice": "invoices"}
 
 
 _DONE_KEY = "tally_sync_done::Sales Invoice"
 
 
+def parties(doc):
+    """[(doctype, name)] of the customers and suppliers that an Address, Contact or Bank Account belongs to."""
+    if doc.doctype == "Bank Account":
+        found = [(doc.get("party_type"), doc.get("party"))]
+    else:
+        found = [(link.link_doctype, link.link_name) for link in doc.get("links") or []]
+    return [(kind, name) for kind, name in dict.fromkeys(found) if kind in ("Customer", "Supplier") and name]
+
+
 def handle(doc, method=None):
     """The one hook for every document type."""
     doctype = doc.doctype
+    if doctype in ("Address", "Contact", "Bank Account"):
+        for kind, name in parties(doc):
+            if enabled(FEATURE[kind]):
+                _enqueue(kind, name, doc.get("modified"))
+        return
     if doctype not in FEATURE or not enabled(FEATURE[doctype]):
         return
-    if doctype == "Bank Account":
-        if doc.get("party_type") == "Customer" and doc.get("party"):
-            _enqueue("Customer", doc.party, doc.get("modified"))
-        return
-    if doctype in ("Address", "Contact"):
-        for link in doc.get("links") or []:
-            if link.link_doctype == "Customer" and link.link_name:
-                _enqueue("Customer", link.link_name, doc.get("modified"))
-        return
-    if doctype == "Sales Invoice" and method in ("on_cancel", "on_trash", "after_delete"):
-        return {"on_cancel": _on_cancel, "on_trash": _on_trash, "after_delete": _after_delete}[method](doc)
+    if doctype == "Sales Invoice":
+        work = {"on_submit": _on_submit, "on_cancel": _on_cancel, "on_trash": _on_trash, "after_delete": _after_delete}.get(method)
+        return work(doc) if work else None
     if doc.get("disabled"):
         return
     if doctype == "Item":
         if method != "after_insert" and not (getattr(doc, "flags", None) or {}).get("in_insert"):
             return  # only a new item goes to Tally; a later save changes nothing there
         _name_is_new(doc.name)
-    if doctype == "Sales Invoice" and (
-        doc.docstatus != 1 or doc.get("is_return") or not cint(conf("tally_invoice_auto_sync"))
-    ):
-        return  # invoices go to Tally from the Sync button (push_configured_invoice)
     _enqueue(doctype, doc.name, doc.get("modified"))
 
 
 def handle_rename(doc, method=None, old=None, new=None, merge=False):
-    """after_rename hook (Customer, Item): rename it in Tally so its balance or stock follows."""
-    if doc.doctype == "Item" and enabled("items") and conf("tally_rename_items"):
-        frappe.enqueue(f"{__name__}.rename_item", queue="short", enqueue_after_commit=True, old=old, new=new, merge=merge)
-    if doc.doctype == "Customer" and enabled("customers"):
-        frappe.enqueue(
-            f"{__name__}.rename_customer",
-            queue="short", enqueue_after_commit=True, old=old, new=new, merge=merge,
-        )
+    """after_rename hook (Customer, Supplier, Item): rename it in Tally so its balance or stock follows."""
+    job = {"Item": f"{__name__}.rename_item", "Customer": f"{__name__}.rename_customer", "Supplier": "syncgenie.tally.supplier.rename_supplier"}.get(doc.doctype)
+    if not job or not enabled(FEATURE[doc.doctype]) or doc.doctype == "Item" and not conf("tally_rename_items"):
+        return
+    frappe.enqueue(job, queue="short", enqueue_after_commit=True, old=old, new=new, merge=merge)
 
 
 _turn = threading.local()
@@ -566,46 +615,61 @@ def _enqueue(doctype, name, version=None):
     )
 
 
+SETTLE_SECONDS = 4  # a customer, its contact and its address are saved one after the other: wait for all of them
+_READ_KEY = "tally_sync_read_at"
+
+
+def _queued_at():
+    """When this job was queued (after the save was committed). None = not a background job."""
+    try:
+        from rq import get_current_job
+
+        at = get_current_job().enqueued_at
+        return (at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    except Exception:
+        return None
+
+
+def _my_turn_to_send(doctype, name):
+    """False when another job has read the document after this save: that one sends this save too. A save is never lost:
+    only a reading that began after it counts."""
+    queued = _queued_at()
+    if queued is None:
+        return True
+    wait = queued + SETTLE_SECONDS - time.time()
+    if wait > 0:
+        time.sleep(min(wait, SETTLE_SECONDS))
+    key, mine = f"read::{doctype}::{name}", False
+    for _ in range(40):
+        mine = _lock(key)
+        if mine:
+            break
+        time.sleep(0.05)
+    try:
+        if float(_text(frappe.cache.hget(_READ_KEY, f"{doctype}::{name}")) or 0) >= queued:
+            return False
+        frappe.cache.hset(_READ_KEY, f"{doctype}::{name}", str(time.time()))
+    except Exception:
+        pass
+    finally:
+        if mine:
+            _unlock(key)
+    return True
+
+
 def run(doctype, name):
-    """Background job after a save: send one document to Tally, and tell the user who saved it
-    (pop-up) when its company is not linked, not open, or open twice in Tally."""
-    result = _run(doctype, name)
-    if result.get("company_error"):
-        try:
-            frappe.publish_realtime(
-                "msgprint",
-                {"title": "Not sent to Tally", "indicator": "red",
-                 "message": f"{doctype} <b>{escape_html(name)}</b> is saved in ERPNext but "
-                            f"{'is not in every Tally company yet' if result.get('done') else 'was not sent to Tally'}."
-                            f"<br><br>{escape_html(result['company_error'])}"},
-                user=frappe.session.user,
-            )
-        except Exception:
-            pass  # the Error Log entry is already written
-    return result
+    """Background job after a save: send one document to Tally. The result is in the activity, never in a popup."""
+    if doctype in ("Customer", "Supplier") and not _my_turn_to_send(doctype, name):
+        return {"ok": True, "skipped": "already sent together with another save"}
+    return _run(doctype, name)
 
 
-def _run(doctype, name):
-    action = {"Customer": push_customer, "Item": push_item, "Sales Invoice": push_sales_invoice}[doctype]
-    return action(name)
+def _run(doctype, name, retry=False):
+    if doctype == "Supplier":
+        from syncgenie.tally.supplier import push_supplier
 
-
-def retry_failed():
-    """Scheduler (every 10 min): retry everything whose last push failed."""
-    if enabled("invoices"):
-        retry_cancels()
-        retry_pending_invoices()
-    for doctype, feature in (("Customer", "customers"), ("Item", "items"), ("Sales Invoice", "invoices")):
-        if not enabled(feature):
-            continue
-        if doctype == "Sales Invoice" and not cint(conf("tally_invoice_auto_sync")):
-            continue
-        for name in failed_names(doctype):
-            if not frappe.db.exists(doctype, name):
-                set_status(doctype, name, "Synced")  # deleted in ERPNext: stop retrying
-                continue
-            if _run(doctype, name).get("fatal"):
-                break  # Tally unreachable / company closed: try again next round
+        return push_supplier(name, retry=retry)
+    return {"Customer": push_customer, "Item": push_item}[doctype](name)
 
 # ================================================================ 1. CUSTOMER  ->  Ledger under Sundry Debtors (create / alter / rename)
 
@@ -630,13 +694,42 @@ def _no_lead_company(message):
     return error
 
 
+def deal_field():
+    """The field of CRM Deal (Frappe CRM) that holds the ERPNext company, or None. CRM has none of its own, so each site adds one."""
+    if not frappe.db.exists("DocType", "CRM Deal"):
+        return None
+    meta = frappe.get_meta("CRM Deal")
+    return next((f for f in ("custom_company", "company") if meta.has_field(f)), None) \
+        or next((df.fieldname for df in meta.fields if df.fieldtype == "Link" and df.options == "Company"), None)
+
+
+def _deal_companies(doc):
+    """Companies of the customer's CRM Deals: the deal it was made from (crm_deal / opportunity_name) and every deal
+    linked to it later (erpnext_customer)."""
+    field = deal_field()
+    if not field:
+        raise _no_lead_company("CRM Deal has no Company field on this site, so the company of a customer is not known. Add one under Customize Form, "
+                               "or choose another rule in SyncGenie > Doctypes > Customers.")
+    found = [frappe.db.get_value("CRM Deal", d, field) for d in dict.fromkeys((doc.get("crm_deal"), doc.get("opportunity_name"))) if d]
+    if frappe.get_meta("CRM Deal").has_field("erpnext_customer"):
+        found += frappe.get_all("CRM Deal", filters={"erpnext_customer": doc.name}, pluck=field)
+    return list(dict.fromkeys(c for c in found if c))
+
+
 def customer_targets(doc):
-    """Tally company of a customer, strictly: Customer > Lead > the Lead's Company. Nothing else is used, so a customer
-    without a lead (or whose lead has no company) is not sent. An invoice never creates a customer."""
+    """Tally companies of a customer, strictly by the rule on the Customers page: every linked company, or only the Company of the
+    customer's Lead, or of its CRM Deals. Without one the customer is not sent. An invoice never creates a customer."""
     if not _match_map():
         return tally_companies()
-    if conf("tally_customer_rule") == "all":
+    rule = conf("tally_customer_rule")
+    if rule == "all":
         return list(dict.fromkeys(_match_map().values()))
+    if rule == "deal":
+        found = _deal_companies(doc)
+        if not found:
+            raise _no_lead_company(f"Customer '{doc.name}' has no CRM Deal with a Company, so its company is not known. Nothing was created in Tally. "
+                                   "Set the Company in the deal, then save the customer again.")
+        return matched_companies(found)
     lead = doc.get("lead_name")
     if not lead:
         raise _no_lead_company(f"Customer '{doc.name}' has no Lead, so its company is not known. Nothing was created in Tally.")
@@ -699,6 +792,8 @@ def _push_customer(customer, companies=None):
         log_failure(f"Tally sync failed: Customer {customer}", error, previous, "Customer", customer)
     else:
         set_status("Customer", customer, "Synced")
+        if _cache().hkeys(_PENDING_KEY):
+            _start_queue()  # an invoice may be waiting for this customer
     return {"ok": not failed, "companies": results, "company_error": company_error}
 
 
@@ -764,8 +859,8 @@ def upsert_customer_ledger(doc, company):
     exists = bool(ledger)
     names = ledger_names(doc, ledgers, ledger)
     body = customer_ledger_xml(doc, alter=exists, names=names, current=ledger)
+    result, xml, text = alter_ledger(body, company, ledger) if exists else import_masters(body, company)
     ledger = names[0]
-    result, xml, text = import_masters(body, company)
     if not result["ok"]:
         raise TallyError(result["error"], xml, text)
     # Read it back: only call it a success if the ledger is really in that Tally company.
@@ -817,7 +912,7 @@ def rename_customer(old, new, merge=False):
                 f'<NAME.LIST TYPE="String">{"".join(f"<NAME>{esc(n)}</NAME>" for n in names)}</NAME.LIST>'
                 "</LEDGER>"
             )
-            result, xml, text = import_masters(body, company)
+            result, xml, text = alter_ledger(body, company, ledger)
             if not result["ok"]:
                 log_failure(f"Tally sync failed: rename {old} -> {new} in {company}", TallyError(result["error"], xml, text), None, "Customer", new)
             else:
@@ -825,12 +920,17 @@ def rename_customer(old, new, merge=False):
     return push_customer(new)
 
 
+def _party_type(doc):
+    """"Customer", or "Supplier" for a _SupplierAsCustomer."""
+    return getattr(doc, "tally_party", None) or "Customer"
+
+
 def customer_addresses(doc):
     """All addresses of a customer, the primary one first: Customer Primary Address, else the one ticked
     "Preferred Billing Address", else the oldest. Disabled addresses are left out."""
     names = frappe.get_all(
         "Dynamic Link",
-        filters={"link_doctype": "Customer", "link_name": doc.name, "parenttype": "Address"},
+        filters={"link_doctype": _party_type(doc), "link_name": doc.name, "parenttype": "Address"},
         pluck="parent",
         order_by="creation asc",
     )
@@ -858,7 +958,7 @@ def customer_contacts(doc):
     The WhatsApp number is the one of the customer's Lead."""
     names = frappe.get_all(
         "Dynamic Link",
-        filters={"link_doctype": "Customer", "link_name": doc.name, "parenttype": "Contact"},
+        filters={"link_doctype": _party_type(doc), "link_name": doc.name, "parenttype": "Contact"},
         pluck="parent",
         order_by="creation asc",
     )
@@ -884,8 +984,8 @@ def customer_contacts(doc):
 
 
 def customer_banks(doc):
-    """The customer's Bank Accounts in ERPNext (Party Type Customer), the default one first."""
-    names = frappe.get_all("Bank Account", filters={"party_type": "Customer", "party": doc.name, "disabled": 0},
+    """The Bank Accounts of a customer or supplier in ERPNext, the default one first."""
+    names = frappe.get_all("Bank Account", filters={"party_type": _party_type(doc), "party": doc.name, "disabled": 0},
                            pluck="name", order_by="creation asc")
     banks = []
     for account in (frappe.get_doc("Bank Account", n) for n in names):
@@ -961,10 +1061,10 @@ def _check_details(doc, company, ledger):
         ignored = [f"{label}: {value}" for label, value in wanted if value and str(value).strip().casefold() not in stored]
         if ignored:
             _log(
-                title=f"Tally sync note: Customer {doc.name} - details not stored in {company}",
+                title=f"Tally sync note: {_party_type(doc)} {doc.name} - details not stored in {company}",
                 message=_details("Tally accepted the ledger, but these details are not in it:\n- " + "\n- ".join(ignored),
                                  None, text[:100000]),
-                reference_doctype="Customer", reference_name=doc.name,
+                reference_doctype=_party_type(doc), reference_name=doc.name,
             )
             frappe.db.commit()
     except Exception:
@@ -1068,7 +1168,7 @@ def customer_ledger_xml(doc, alter=False, names=None, current=None):
     parts = [
         f'<LEDGER NAME="{esc(current or names[0])}" ACTION="{action}">',
         f'<NAME.LIST TYPE="String">{name_list}</NAME.LIST>',
-        "" if alter else f"<PARENT>{esc(conf('tally_customer_group'))}</PARENT>",
+        "" if alter else f"<PARENT>{esc(conf('tally_supplier_group' if _party_type(doc) == 'Supplier' else 'tally_customer_group'))}</PARENT>",
         "<ISBILLWISEON>Yes</ISBILLWISEON><AFFECTSSTOCK>No</AFFECTSSTOCK>",
         _tag("INCOMETAXNUMBER", d["pan"]),
         _tag("LEDGERMOBILE", d["mobile"]),
@@ -1251,19 +1351,21 @@ def create_item(doc, company):
         return "renamed"
 
     have_units, have_groups = fetch_names("Unit", company), fetch_names("StockGroup", company)
-    units, groups, created = [], [], []
-    if doc.stock_uom and doc.stock_uom.lower() not in have_units:
-        units.append(_unit_xml(doc.stock_uom))
-        created.append(f"Unit '{doc.stock_uom}'")
+    units, groups, created, unit = [], [], [], doc.stock_uom
+    if unit and unit.lower() not in have_units:
+        units.append(_unit_xml(unit))
+        created.append(f"Unit '{unit}'")
     parent = _stock_group_for(doc.item_group, have_groups, groups, created)
 
     for label, parts in (("unit", units), ("stock group", groups)):
         if parts:
             result, xml, text = import_masters("".join(parts), company)
-            if not result["ok"]:
+            if label == "unit" and _only_ignored(result):  # Tally has this unit, written in another way
+                unit, created = _unit_in_tally(unit, company)[0], [c for c in created if not c.startswith("Unit ")]
+            elif not result["ok"]:
                 raise TallyError(f"Creating {label} in Tally failed: {result['error']}", xml, text)
 
-    result, xml, text = import_masters(item_payload(doc, parent), company)
+    result, xml, text = import_masters(item_payload(doc, parent, unit), company)
     if not result["ok"]:
         raise TallyError(result["error"], xml, text)
     if doc.name.lower() not in fetch_names("StockItem", company):
@@ -1276,7 +1378,7 @@ def create_item(doc, company):
     return action
 
 
-def item_payload(doc, parent):
+def item_payload(doc, parent, unit=None):
     """Stock Item as in Tally's screen:
        Name = Item Code, (alias) = Item Name, Under = Item Group, Units = Stock UOM,
        Maintain in batches = No, GST applicability = Applicable, Type of Supply = Goods/Services,
@@ -1293,7 +1395,7 @@ def item_payload(doc, parent):
         f'<STOCKITEM NAME="{esc(doc.name)}" ACTION="Create">',
         f'<NAME.LIST TYPE="String">{name_list}</NAME.LIST>',
         f"<PARENT>{esc(parent)}</PARENT>",
-        f"<BASEUNITS>{esc(doc.stock_uom)}</BASEUNITS>",
+        f"<BASEUNITS>{esc(unit or doc.stock_uom)}</BASEUNITS>",
         "<ISBATCHWISEON>No</ISBATCHWISEON>",
         "<GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE>",
         f"<GSTTYPEOFSUPPLY>{supply}</GSTTYPEOFSUPPLY>",
@@ -1335,6 +1437,15 @@ def _stock_group_for(item_group, have_groups, groups_xml, created, depth=0):
     return item_group
 
 
+def _unit_in_tally(uom, company):
+    """(the unit's name in Tally, all units there), after Tally ignored its creation. "Nos." counts as "Nos".
+    Not found: the ERPNext name is used, and Tally decides when the item is created."""
+    there = [row["name"] for row in fetch_objects("Unit", company=company)]
+    plain = lambda name: re.sub(r"[\W_]+", "", name).casefold()
+    same = [n for n in there if n.casefold() == uom.casefold()] or [n for n in there if plain(uom) and plain(n) == plain(uom)]
+    return (same[0] if len(same) == 1 else uom), there
+
+
 def _unit_xml(uom):
     whole = cint(frappe.db.get_value("UOM", uom, "must_be_whole_number"))
     decimals = 0 if whole else 3
@@ -1345,46 +1456,7 @@ def _unit_xml(uom):
         "</UNIT>"
     )
 
-# ================================================================ 3. SALES INVOICE  ->  Sales voucher, invoice mode (on submit)
-
-def push_sales_invoice(invoice, force=False):
-    """Submitted Sales Invoice -> Tally Sales voucher (invoice mode), as in the sales template:
-       Buyer = customer ledger, item lines (qty / rate / per / amount), tax ledgers
-       (e.g. Output Tax CGST / SGST), Round Off, Reference No. & Date = ERPNext invoice no. & date."""
-    doc = frappe.get_doc("Sales Invoice", invoice)
-    if doc.docstatus != 1:
-        return {"ok": False, "error": "Only submitted invoices are sent to Tally."}
-    if doc.get("is_return"):
-        return {"ok": False, "error": "Credit notes go to Tally from the Sync button only."}
-    if not force and _already_sent(doc.name):
-        return {"ok": True, "skipped": "already sent to Tally"}
-
-    previous = last_error("Sales Invoice", doc.name)
-    company = None
-    try:
-        company = get_company(doc.company)
-        company = resolve_open(company, list_open_companies())
-        for code in dict.fromkeys(row.item_code for row in doc.items):
-            create_item(frappe.get_doc("Item", code), company)  # create if missing
-        lines = voucher_lines(doc)
-        party = check_invoice_masters(doc, company, lines)
-        xml = sales_invoice_payload(doc, company, party, lines)
-        text = post(xml)
-        result = parse_import_response(text)
-        if not result["ok"]:
-            raise TallyError(result["error"], xml, text)
-        voucher_id = result.get("lastvchid") or ""
-        _mark_sent(doc.name, voucher_id)
-        set_status("Sales Invoice", doc.name, "Synced")
-        log_sync("Sales Invoice", doc.name, company, "Success", "voucher created",
-                 f"Sales voucher created in '{company}' (Tally voucher id {voucher_id}).", xml, text)
-        return {"ok": True, "tally_voucher_id": voucher_id}
-    except Exception as e:
-        set_status("Sales Invoice", doc.name, "Failed", str(e))
-        log_failure(f"Tally sync failed: Sales Invoice {doc.name}", e, previous, "Sales Invoice", doc.name)
-        return {"ok": False, "error": str(e), "fatal": getattr(e, "fatal", False),
-                "company_error": str(e) if getattr(e, "company_error", False) else None}
-
+# ================================================================ 3. SALES INVOICE  ->  Sales voucher, invoice mode
 
 def _already_sent(name):
     try:
@@ -1397,50 +1469,60 @@ def _mark_sent(name, voucher_id):
     _cache().hset(_DONE_KEY, name, str(voucher_id or "sent"))
 
 
-def voucher_lines(doc):
-    """Amounts in company currency, checked to balance: items + taxes + round-off = invoice total."""
-    items = []
-    for row in doc.items:
-        qty = flt(row.stock_qty) or flt(row.qty)
-        amount = flt(row.base_net_amount, 2)
-        items.append(
-            {
-                "item": row.item_code,
-                "qty": qty,
-                "uom": row.stock_uom or row.uom,
-                "amount": amount,
-                "rate": amount / qty if qty else 0,
-                "account": row.income_account,
-                "ledger": ledger_for_account(row.income_account, doc.company),
-            }
-        )
+def submitted_values(doc):
+    """(data, lines) of an invoice or credit note with ERPNext's own figures, in company currency: what goes to Tally on submit.
+    data has the form of the popup's payload. A credit note that returns a whole invoice gets the values which that invoice holds
+    in Tally, so that the two cancel out also when the voucher was changed there."""
+    for n, row in enumerate(doc.items, 1):
+        if not row.item_code:
+            raise TallyError(f"Row {n} has no item. Tally needs a stock item in every row.")
+    if doc.get("is_return") and doc.get("return_against"):
+        back = _return_values(doc)
+        if back.get("exact"):
+            items = [{"row_id": row.name, "item_code": row.item_code, **back["rows"][row.name]} for row in doc.items]
+            for i in items:
+                i["amount"] = flt(i["qty"] * i["rate"], 2)
+            subtotal, taxes = flt(sum(i["amount"] for i in items), 2), back["exact"]["taxes"]
+            data = {"items": items, "subtotal": subtotal, "apply_taxes": bool(taxes), "taxes": [{"row_id": t.name, "amount": a} for t, a in zip(doc.get("taxes") or [], taxes)],
+                    "round_off": back["exact"]["round_off"], "grand_total": flt(subtotal + sum(taxes) + back["exact"]["round_off"], 2)}
+            return data, configured_lines(doc, data)
+    lines, side = voucher_lines(doc), -1 if doc.get("is_return") else 1
+    items = [{"row_id": row.name, "item_code": row.item_code, "qty": side * flt(row.qty), "amount": i["amount"],
+              "rate": flt(i["amount"] / (side * flt(row.qty)), 2) if flt(row.qty) else 0} for row, i in zip(doc.items, lines["items"])]
+    data = {"items": items, "subtotal": flt(sum(i["amount"] for i in items), 2), "apply_taxes": bool(doc.get("taxes")),
+            "taxes": [{"row_id": t.name, "amount": side * _tax_amount(t)} for t in doc.get("taxes") or []], "round_off": lines["rounding"], "grand_total": lines["total"]}
+    return data, lines
 
-    taxes = {}
+
+def _tax_amount(row):
+    after = row.get("base_tax_amount_after_discount_amount")
+    return flt(row.get("base_tax_amount") if after is None else after, 2)
+
+
+def voucher_lines(doc):
+    """ERPNext's amounts in company currency, checked to balance: items + taxes + round-off = invoice total.
+    A credit note holds negative figures in ERPNext; here they are positive, the voucher type says that it is a return."""
+    side, items, taxes = -1 if doc.get("is_return") else 1, [], {}
+    for row in doc.items:
+        qty, amount = side * (flt(row.stock_qty) or flt(row.qty)), side * flt(row.base_net_amount, 2)
+        items.append({"item": row.item_code, "qty": qty, "uom": row.stock_uom or row.uom, "amount": amount, "rate": amount / qty if qty else 0,
+                      "account": row.income_account, "ledger": ledger_for_account(row.income_account, doc.company)})
     for row in doc.get("taxes") or []:
-        amount = flt(row.base_tax_amount_after_discount_amount, 2)
+        amount = side * _tax_amount(row)
         if not amount:
             continue
         ledger = ledger_for_account(row.account_head, doc.company)
         entry = taxes.setdefault(ledger, {"ledger": ledger, "account": row.account_head, "amount": 0.0})
         entry["amount"] = flt(entry["amount"] + amount, 2)
 
-    total = flt(doc.base_rounded_total or doc.base_grand_total, 2)
-    rounding = flt(doc.get("base_rounding_adjustment"), 2)
-    difference = flt(total - sum(i["amount"] for i in items) - sum(t["amount"] for t in taxes.values()) - rounding, 2)
-    if abs(difference) > 0.05:
-        raise TallyError(
-            f"Invoice does not balance for Tally: items + taxes + rounding differ from the total "
-            f"{total} by {difference}. This setup (discount/tax type) is not handled yet."
-        )
-    rounding = flt(rounding + difference, 2)  # absorb paisa differences in round-off
-
-    return {
-        "items": items,
-        "taxes": list(taxes.values()),
-        "rounding": rounding,
-        "round_off_ledger": conf("tally_round_off_ledger"),
-        "total": total,
-    }
+    total = side * flt(doc.get("base_rounded_total") or doc.get("base_grand_total"), 2)
+    if total <= 0:
+        raise TallyError("The total must be more than zero.")
+    rounding = flt(total - sum(i["amount"] for i in items) - sum(t["amount"] for t in taxes.values()), 2)
+    expected = side * flt(doc.get("base_rounding_adjustment"), 2) if doc.get("base_rounded_total") else 0
+    if abs(rounding - expected) > 0.05 + 0.005 * len(items):  # a paisa here and there is the rounding of the rows
+        raise TallyError(f"The invoice does not add up for Tally: items, taxes and rounding differ from its total {total:.2f} by {rounding - expected:.2f}.")
+    return {"items": items, "taxes": list(taxes.values()), "rounding": rounding, "round_off_ledger": conf("tally_round_off_ledger"), "total": total}
 
 
 def required_ledgers(lines):
@@ -1486,6 +1568,14 @@ def _customer_not_there(doc, company):
     text = f"Customer '{doc.customer}' was not found in Tally company '{company}'. "
     if conf("tally_customer_rule") != "lead":
         return text + "Open the customer and save it, so that it is created in Tally. Then press Sync here again."
+    if conf("tally_customer_rule") == "deal":
+        try:
+            of = _deal_companies(frappe.get_doc("Customer", doc.customer))
+        except TallyError:
+            of = []
+        todo = ("Open the customer and save it, so that it is created in Tally." if doc.company in of
+                else f"None of its CRM Deals has the company '{doc.company}'. Set it in the deal, then save the customer.")
+        return f"{text}{todo} Then press Sync here again."
     lead = frappe.db.get_value("Customer", doc.customer, "lead_name")
     of = frappe.db.get_value("Lead", lead, "company") if lead else None
     if not lead:
@@ -1583,7 +1673,7 @@ def sales_invoice_payload(doc, company, party, lines):
     )
     return import_envelope(company, "Vouchers", voucher)
 
-# ================================================================ 3b. SALES INVOICE from the Sync button (client script payload)
+# ================================================================ 3b. SALES INVOICE on submit, or from the popup of the Sync button
 
 _PENDING_KEY = "tally_sync_pending::Sales Invoice"
 
@@ -1619,21 +1709,61 @@ def push_configured_invoice(payload):
     if not enabled("invoices"):
         return {"ok": False, "voucher_attempted": False,
                 "error": "Sending invoices to Tally is switched off in SyncGenie, or no plan is chosen there."}
+    if cint(data.get("auto")) or not cint(conf("tally_invoice_edit")):  # without the add-on only ERPNext's own figures
+        if data.get("items"):
+            return {"ok": False, "voucher_attempted": False, "error": "Changing values is switched off in SyncGenie. Reload the page, then press Sync again."}
+        data = {"auto": 1, "how": "Sync button"}
     return _push_configured(doc, data)
+
+
+# ---------------------------------------------------------------- on submit
+
+def _on_submit(doc):
+    """Sales Invoice on_submit: sent right after the submit is saved, unless its values may be changed first."""
+    if not cint(conf("tally_invoice_edit")) and linked_company(doc.company):
+        frappe.enqueue(f"{__name__}.push_submitted_invoice", queue="short", enqueue_after_commit=True, job_id=f"tally::Sales Invoice::{doc.name}", deduplicate=True, name=doc.name)
+
+
+def push_submitted_invoice(name):
+    """Background job. Never twice: it goes through the same checks as the Sync button. Every problem is in the activity."""
+    doc = frappe.get_doc("Sales Invoice", name) if frappe.db.exists("Sales Invoice", name) else None
+    if not doc or doc.docstatus != 1 or _synced_before(name) and not (voucher_memory(name) or {}).get("cancelled"):
+        return {"ok": True, "skipped": "cancelled, deleted or already in Tally"}
+    return _push_configured(doc, {"auto": 1}, from_queue=True)
 
 
 OLD_POPUP = "This is the old Sync popup. Reload the page. If it stays, switch off the old Sync script under Client Script."
 
 
 def _push_configured(doc, data, from_queue=False):
-    name = doc.name
+    """data: the popup's figures, or {"auto": 1} for ERPNext's own. from_queue: nobody is waiting for the answer."""
+    frappe.flags.tally_how = (data.get("how") or "Submitted in ERPNext") if data.get("auto") else None
+    try:
+        return _push(doc, data, from_queue)
+    finally:
+        frappe.flags.tally_how = None
+
+
+def _refused(doc, message, log):
+    """Not tried, because something is wrong in the document itself."""
+    if log:
+        previous = last_error("Sales Invoice", doc.name)
+        _pending_remove(doc.name)
+        set_status("Sales Invoice", doc.name, "Failed", message)
+        log_failure(f"Tally sync failed: Sales Invoice {doc.name}", TallyError(message), previous, "Sales Invoice", doc.name)
+    return {"ok": False, "voucher_attempted": False, "error": message}
+
+
+def _push(doc, data, from_queue):
+    name, auto = doc.name, cint(data.get("auto"))
+    waiting = {k: v for k, v in data.items() if k in ("auto", "how", "_user")} if auto else data  # the figures are read again when it is its turn
     try:
         if doc.docstatus != 1:
             raise TallyError("Only submitted Sales Invoices and credit notes can be synced.")
         if doc.get("is_return") and not doc.get("return_against"):
             raise TallyError(f"Return Against is empty in {name}, so Tally would get no reference invoice. "
                              "Make the credit note from its Sales Invoice (Create > Return / Credit Note).")
-        if "taxes" not in data:
+        if "taxes" not in data and not auto:
             raise TallyError(OLD_POPUP)
         if _synced_before(name):
             if (voucher_memory(name) or {}).get("cancelled"):  # ERPNext gave the number of a deleted invoice to this one
@@ -1645,9 +1775,13 @@ def _push_configured(doc, data, from_queue=False):
                 f"{name} is already in Tally. To send it again, delete that voucher in Tally first, "
                 "then choose Allow sending again on the Reconciliation page of SyncGenie."
             )
-        lines = configured_lines(doc, data)  # validates the payload; raises on any mismatch
+        if auto:
+            figures, lines = submitted_values(doc)
+            data = {"sales_invoice_id": name, "customer": doc.customer_name or doc.customer, **figures}
+        else:
+            lines = configured_lines(doc, data)  # validates the payload; raises on any mismatch
     except TallyError as e:
-        return {"ok": False, "voucher_attempted": False, "error": str(e)}
+        return _refused(doc, str(e), log=auto and "already in Tally" not in str(e))
 
     if not _lock(name):
         return {"ok": False, "voucher_attempted": False,
@@ -1689,7 +1823,7 @@ def _push_configured(doc, data, from_queue=False):
         frappe.db.commit()
         _pending_remove(name)
         set_status("Sales Invoice", name, "Synced")
-        log_sync("Sales Invoice", name, company, "Success", "voucher created from Sync button",
+        log_sync("Sales Invoice", name, company, "Success", "voucher created on submit" if auto else "voucher created from Sync button",
                  f"{_voucher_type(doc)} voucher created in '{company}' (Tally voucher id {voucher_id}).\n"
                  f"Configured values: {_summary(lines)}\nPayload: {json.dumps(data)}", xml, text)
         return {"ok": True, "tally_voucher_id": voucher_id, "voucher_id": voucher_id, "tally_company": company,
@@ -1702,7 +1836,7 @@ def _push_configured(doc, data, from_queue=False):
                                            or from_queue and getattr(e, "no_customer", False))  # already in the queue: it stays there
         person = getattr(e, "person", False) or getattr(e, "no_customer", False)
         if queue:
-            _pending_add(name, data)
+            _pending_add(name, waiting)
         previous = last_error("Sales Invoice", name) if from_queue else None  # retries: log each error once
         set_status("Sales Invoice", name, "Failed", message)
         title = f"Tally sync {'pending' if queue and not person else 'failed'}: Sales Invoice {name}"
@@ -1987,8 +2121,9 @@ def retry_pending_invoices():
 
 # ================================================================ 3c. SALES INVOICE / CREDIT NOTE cancelled or deleted in ERPNext
 #
-#   Cancelled in ERPNext  ->  the voucher is cancelled in Tally at once (background job) and the user is told.
-#   Deleted in ERPNext    ->  the Client Script asks first: cancel or delete the voucher in Tally. The answer is
+#   Two add-ons, each with its own switch. Switched off, the voucher stays as it is in Tally, and the activity says so.
+#   Cancelled in ERPNext  ->  the voucher is cancelled in Tally at once (background job).
+#   Deleted in ERPNext    ->  the form asks first: cancel or delete the voucher in Tally. The answer is
 #                             carried out while ERPNext deletes; if Tally refuses, nothing is deleted in ERPNext.
 
 _VOUCHER_KEY = "tally_sync_voucher::Sales Invoice"  # invoice -> {company, voucher_id, cancelled, missing}
@@ -2114,10 +2249,15 @@ def _change_voucher(doc, action, memory):
         return {**result, "outcome": "missing"}
     if action == "Cancel" and voucher["cancelled"]:
         return {**result, "outcome": "already"}
-    if not voucher["id"].isdigit():
-        raise TallyError(f"Tally did not give the Master ID of {doc.name}. Nothing was changed.")
+    xml, text = act_on_voucher(company, voucher, action, doc.name, getdate(doc.posting_date))
+    return {**result, "outcome": "done", "xml": xml, "text": text}
 
-    date = getdate(f"{voucher['date'][:4]}-{voucher['date'][4:6]}-{voucher['date'][6:8]}") if re.fullmatch(r"\d{8}", voucher["date"]) else getdate(doc.posting_date)
+
+def act_on_voucher(company, voucher, action, name, day):
+    """Cancel or Delete one voucher that was just read from Tally (a row of _day_vouchers). Returns (xml, reply) when Tally has done it."""
+    if not voucher["id"].isdigit():
+        raise TallyError(f"Tally did not give the Master ID of {name}. Nothing was changed.")
+    date = getdate(f"{voucher['date'][:4]}-{voucher['date'][4:6]}-{voucher['date'][6:8]}") if re.fullmatch(r"\d{8}", voucher["date"]) else day
     tags = [("Master ID", voucher["id"])]
     same = [v for v in _day_vouchers(company, date, date)
             if v["type"] == voucher["type"] and v["number"].casefold() == voucher["number"].casefold()]
@@ -2135,8 +2275,8 @@ def _change_voucher(doc, action, memory):
         text = post(xml)
         now = next((v for v in _day_vouchers(company, date, date, voucher["id"]) if v["id"] == voucher["id"]), None)
         if now["cancelled"] if action == "Cancel" and now else action == "Delete" and now is None:
-            return {**result, "outcome": "done", "xml": xml, "text": text}
-        tried.append((parse_import_response(text).get("error") or f"Tally replied OK, but the voucher of {doc.name} is unchanged.", xml, text))
+            return xml, text
+        tried.append((parse_import_response(text).get("error") or f"Tally replied OK, but the voucher of {name} is unchanged.", xml, text))
     raise TallyError(tried[0][0], "\n\n".join(t[1] for t in tried), "\n\n".join(t[2] for t in tried))
 
 
@@ -2152,19 +2292,27 @@ def _label(doc):
     return "Credit Note" if doc.get("is_return") else "Sales Invoice"
 
 
-def _tell(user, title, indicator, message):
-    try:
-        frappe.publish_realtime("msgprint", {"title": title, "indicator": indicator, "message": message}, user=user)
-    except Exception:
-        pass  # the Error Log entry is already written
-
-
 def _on_cancel(doc):
     """Sales Invoice on_cancel: ERPNext is not held up; the voucher is cancelled right after the cancellation is saved."""
+    if not cint(conf("tally_invoice_cancel")):
+        _pending_remove(doc.name)  # it was still waiting to be sent: not any more
+        set_status("Sales Invoice", doc.name, "Synced")
+        return _stays(doc, "cancelled")
     frappe.enqueue(f"{__name__}.cancel_voucher", queue="short", enqueue_after_commit=True, name=doc.name)
     memory = voucher_memory(doc.name)
     if memory and not memory.get("cancelled"):
         frappe.msgprint(f"{doc.name} is being cancelled in Tally too...", alert=True, indicator="blue")
+
+
+def _stays(doc, what, later=False):
+    """The add-on is off: a line in the activity, because ERPNext and Tally now differ."""
+    memory = voucher_memory(doc.name)
+    if memory and not memory.get("missing") and not memory.get("cancelled"):
+        from syncgenie import activity
+
+        activity.add(later=later, action="note", document_type=_label(doc), document=doc.name, party=doc.get("customer_name") or doc.customer, company=doc.company,
+                     tally_company=memory.get("company") or "", voucher_id=memory.get("voucher_id") or "", how=f"{what.title()} in ERPNext",
+                     message=f"{what.title()} in ERPNext only. Its voucher stays in Tally, because {'Delete' if what == 'deleted' else 'Cancel'} in Tally is switched off.")
 
 
 def cancel_voucher(name, user=None):
@@ -2179,7 +2327,7 @@ def cancel_voucher(name, user=None):
     if not memory and not linked_company(doc.company):
         return {"ok": True, "skipped": "never sent, and its company is not linked"}
 
-    what, locked = f"{_label(doc)} <b>{escape_html(name)}</b>", _wait_lock(name)
+    locked = _wait_lock(name)
     try:
         if not locked:
             raise TallyError(f"{name} is being synced right now.", fatal=True)
@@ -2194,11 +2342,6 @@ def cancel_voucher(name, user=None):
             _cache().hdel(_CANCEL_KEY, name)
         if not retry or not wait:
             log_failure(f"Tally sync {'pending' if wait else 'failed'}: Cancel {name}", e, None, "Sales Invoice", name)
-            if memory:
-                _tell(user, "Not cancelled in Tally yet" if wait else "Not cancelled in Tally", "orange" if wait else "red",
-                      f"{what} is cancelled in ERPNext, but not in Tally.<br><br>{escape_html(str(e))}<br><br>"
-                      + ("It will be cancelled automatically within 10 minutes of Tally being available."
-                         if wait else "Please cancel it in Tally by hand."))
         return {"ok": False, "queued": wait, "error": str(e)}
     finally:
         if locked:
@@ -2208,17 +2351,13 @@ def cancel_voucher(name, user=None):
     if done["outcome"] == "missing":
         if memory:
             _remember_voucher(name, missing=True)
-            _tell(user, "Not found in Tally", "orange",
-                  f"{what} is cancelled in ERPNext. Its voucher was not found in Tally company "
-                  f"<b>{escape_html(done['company'])}</b>, so there was nothing to cancel. Was it deleted there by hand?")
+            _log(title=f"Tally sync note: Cancel {name}", message=f"Cancelled in ERPNext. Its voucher was not found in '{done['company']}', so there was nothing to cancel. Was it deleted there by hand?")
         return {"ok": True, **done}
     _remember_voucher(name, company=done["company"], voucher_id=done["voucher_id"], cancelled=True)
     if done["outcome"] == "done":
         log_sync("Sales Invoice", name, done["company"], "Success", "voucher cancelled",
                  f"{_voucher_type(doc)} voucher cancelled in '{done['company']}' (Tally voucher id {done['voucher_id']}).",
                  done["xml"], done["text"])
-    _tell(user, "Cancelled in Tally", "green",
-          f"{what} is cancelled in ERPNext and in Tally company <b>{escape_html(done['company'])}</b>.")
     return {"ok": True, **done}
 
 
@@ -2241,6 +2380,7 @@ def _choice_key(name):
 def _values(data):
     """The confirmed popup figures, as kept with the invoice: {items: {row: [qty, rate]}, taxes: {row: amount} or None, round_off}."""
     return {"items": {i["row_id"]: [abs(flt(i["qty"])), abs(flt(i["rate"]))] for i in data["items"]},
+            "whole": all(abs(flt(i["qty"]) * flt(i["rate"]) - flt(i["amount"])) < 0.0051 for i in data["items"]),  # rates of more than two decimals: not exact
             "taxes": {t["row_id"]: flt(t["amount"]) for t in data.get("taxes") or []} if data.get("apply_taxes") else None,
             "round_off": flt(data.get("round_off"))}
 
@@ -2248,8 +2388,10 @@ def _values(data):
 def sent_values(doc):
     """What was sent to Tally for this invoice: {items: {row name: [qty, rate]}, taxes: [amount, ...] or None, round_off}, or None.
     Invoices sent before version 2.3 have it in their activity only."""
-    memory, waiting = voucher_memory(doc.name), _text(_cache().hget(_PENDING_KEY, doc.name))
-    sent = _values(json.loads(waiting)) if waiting else (memory or {}).get("values")
+    memory, waiting = voucher_memory(doc.name), json.loads(_text(_cache().hget(_PENDING_KEY, doc.name)) or "{}")
+    if waiting.get("auto"):
+        waiting = submitted_values(doc)[0]
+    sent = _values(waiting) if waiting.get("items") else (memory or {}).get("values")
     if not sent and memory:
         for details in frappe.get_all("SyncGenie Activity", filters={"document": doc.name, "action": "created"}, pluck="details", order_by="time desc"):
             found = re.search(r"^Payload: (\{.*\})$", details or "", re.M)
@@ -2344,6 +2486,10 @@ def return_values(credit_note):
     exact: {taxes, round_off} when the whole invoice is returned, so that the credit note is equal to the invoice."""
     doc = frappe.get_doc("Sales Invoice", credit_note)
     frappe.has_permission("Sales Invoice", "read", doc=doc, throw=True)
+    return _return_values(doc)
+
+
+def _return_values(doc):
     if not cint(conf("tally_return_values")):
         return {"off": True}  # the popup starts with the ERPNext figures
     against = doc.get("return_against")
@@ -2388,14 +2534,14 @@ def voucher_state(invoice):
     """For the Client Script (status text, and before a delete): is this invoice in Tally, or waiting? Tally is not contacted."""
     frappe.has_permission("Sales Invoice", "read", doc=invoice, throw=True)
     state, waits = _voucher_state(invoice), lambda key: bool(_cache().hget(key, invoice))
-    return {**state, "waiting": waits(_PENDING_KEY), "cancel_waiting": waits(_CANCEL_KEY), "reason": last_error("Sales Invoice", invoice) or ""}
+    return {**state, "edit": cint(conf("tally_invoice_edit")), "waiting": waits(_PENDING_KEY), "cancel_waiting": waits(_CANCEL_KEY), "reason": last_error("Sales Invoice", invoice) or ""}
 
 
 def _voucher_state(invoice):
     memory = voucher_memory(invoice) if enabled("invoices") else None
     if not memory or memory.get("missing"):
         return {"in_tally": False}
-    return {"in_tally": True, "company": memory.get("company") or "", "voucher_id": memory.get("voucher_id") or "",
+    return {"in_tally": True, "delete": cint(conf("tally_invoice_delete")), "company": memory.get("company") or "", "voucher_id": memory.get("voucher_id") or "",
             "cancelled": bool(memory.get("cancelled"))}
 
 
@@ -2411,7 +2557,7 @@ def choose_tally_action(invoice, action):
 
 def _on_trash(doc):
     """Sales Invoice on_trash: no delete without the user's answer when the invoice is in Tally."""
-    if _voucher_state(doc.name)["in_tally"] and not _text(_cache().get(_choice_key(doc.name))):
+    if cint(conf("tally_invoice_delete")) and _voucher_state(doc.name)["in_tally"] and not _text(_cache().get(_choice_key(doc.name))):
         frappe.throw(
             f"{doc.name} is in Tally. Open it and use Menu > Delete there: you will be asked whether to cancel or "
             "delete it in Tally. Nothing was deleted.",
@@ -2423,6 +2569,10 @@ def _after_delete(doc):
     """Sales Invoice after_delete, inside the same database transaction: an error here undoes the delete in ERPNext.
     No commit in here, for the same reason; the log entries are inserted later by Frappe (defer_insert)."""
     name = doc.name
+    _pending_remove(name)
+    _cache().hdel(f"{_FAILED_KEY}::Sales Invoice", name)
+    if not cint(conf("tally_invoice_delete")):
+        return _stays(doc, "deleted", later=True)
     action = _text(_cache().get(_choice_key(name)))
     memory = voucher_memory(name) if action else None
     if not memory or memory.get("missing"):

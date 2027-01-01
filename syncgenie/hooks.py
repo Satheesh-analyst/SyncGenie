@@ -27,7 +27,7 @@ extend_bootinfo = "syncgenie.api.boot"
 # The log must never stop someone deleting a customer or a draft
 ignore_links_on_delete = ["SyncGenie Log"]
 
-# Customers, items, sales invoices and credit notes: events.py.
+# Customers, suppliers, items, sales invoices and credit notes: events.py.
 # Every other DocType, custom ones included: engine.py, if a mapping for it is switched on.
 _SAVE = {"on_update": "syncgenie.events.on_document"}
 doc_events = {
@@ -35,14 +35,17 @@ doc_events = {
         "on_update": "syncgenie.engine.on_event",
         "on_submit": "syncgenie.engine.on_event",
         "on_cancel": "syncgenie.engine.on_event",
+        "after_delete": "syncgenie.engine.on_event",
         "after_rename": "syncgenie.engine.on_rename",
     },
     "Customer": {**_SAVE, "after_rename": "syncgenie.events.on_rename"},
+    "Supplier": {**_SAVE, "after_rename": "syncgenie.events.on_rename"},
     "Address": _SAVE,
     "Contact": _SAVE,
     "Bank Account": _SAVE,
     "Item": {"after_insert": "syncgenie.events.on_document", "after_rename": "syncgenie.events.on_rename"},  # new items only
     "Sales Invoice": {
+        "on_submit": "syncgenie.events.on_document",
         "on_cancel": "syncgenie.events.on_document",
         "on_trash": "syncgenie.events.on_document",
         "after_delete": "syncgenie.events.on_document",

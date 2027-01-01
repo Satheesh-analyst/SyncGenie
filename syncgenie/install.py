@@ -1,6 +1,7 @@
 """Install and upgrade."""
 
 import json
+import re
 
 import frappe
 from frappe.utils import today
@@ -14,7 +15,7 @@ def after_install():
     if not frappe.db.exists("Role", "SyncGenie Manager"):
         frappe.get_doc({"doctype": "Role", "role_name": "SyncGenie Manager", "desk_access": 1}).insert(ignore_permissions=True)
     s = frappe.get_doc(SETTINGS)
-    if not s.tally_url:
+    if not settings.connected():
         _first_settings(s)
     if not earlier_app():
         move_over()
@@ -33,9 +34,41 @@ def keep_running():
                         "note": "Included: SyncGenie was in use here before there were plans"}).insert(ignore_permissions=True)
 
 
+def add_ons():
+    """Upgrade to 4.0: everything goes on as before. New is off or as it was; only then the manager changes it."""
+    stored = frappe.db.get_singles_dict(SETTINGS)
+    if not stored or stored.get("connect_by") is not None:
+        return  # a new site has the defaults already
+    mapping = next(iter(frappe.get_all("SyncGenie Mapping", filters={"document_type": "Supplier", "enabled": 1}, pluck="name", limit=1)), None)
+    group = mapping and frappe.db.get_value("SyncGenie Mapping Field", {"parent": mapping, "target_field": "main.parent", "source_type": "Fixed"}, "fixed_value")
+    used = bool(stored.get("tally_url"))
+    values = {"connect_by": "Direct address" if used else settings.BY_KEY, "sync_suppliers": int(bool(mapping) or not used), "supplier_group": group or "Sundry Creditors",
+              "invoice_cancel": int(used), "invoice_delete": int(used), "invoice_edit": int(used)}
+    if earlier_app():
+        values["enabled"] = 0  # another app sends the same documents
+    for field, value in values.items():
+        frappe.db.set_single_value(SETTINGS, field, value)
+    for name in frappe.get_all("SyncGenie Mapping", filters={"document_type": "Supplier"}, pluck="name"):  # built in now
+        frappe.db.set_value("SyncGenie Mapping", name, "enabled", 0)
+        frappe.db.set_value("SyncGenie Log", {"mapping": name, "status": "Failed"}, "can_retry", 0)
+    frappe.clear_cache(doctype=SETTINGS)
+
+
 def earlier_app():
-    """Both apps listen to the same documents. While the earlier one is installed, this one stays paused, or everything goes to Tally twice."""
-    return "tally_sync" in frappe.get_installed_apps()
+    """The name of another app on this site that sends the same documents to Tally, or "". While there is one, SyncGenie stays
+    paused, or everything goes to Tally twice. Found by its hooks: a live_sync.py that handles customers, items or invoices."""
+    for app in frappe.get_installed_apps():
+        if app == "tally_sync":
+            return app
+        if app in ("syncgenie", "frappe", "erpnext"):
+            continue
+        try:
+            events = frappe.get_hooks("doc_events", app_name=app) or {}
+        except Exception:
+            continue
+        if re.search(r"\blive_sync\.handle\b", json.dumps([events.get(d) for d in ("Customer", "Supplier", "Item", "Sales Invoice")], default=str)):
+            return app
+    return ""
 
 
 def move_over():
@@ -66,7 +99,8 @@ def _earlier(key):
 def _first_settings(s):
     s.enabled = 0 if earlier_app() else 1
     s.tally_url = frappe.conf.get("tally_url")
-    if s.tally_url:  # the earlier app always used the Lead
+    if s.tally_url:  # the earlier app always used the Lead, and the popup
+        s.update({"connect_by": "Direct address", "invoice_cancel": 1, "invoice_delete": 1, "invoice_edit": 1})
         s.customer_companies = "The company of the customer's Lead"
     match = (_earlier("tally_company_match") if s.tally_url else None) or {}
     match = json.loads(match) if isinstance(match, str) else match

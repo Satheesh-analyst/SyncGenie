@@ -406,3 +406,5 @@ a.li { color: var(--text); transition: background var(--ease); } a.li:hover { ba
 .lock { padding: 40px 20px; text-align: center; } .lock p { margin: 6px 0 16px; color: var(--muted); }
 .pay fieldset { margin: 18px 0 12px; padding: 0; border: 0; display: grid; gap: 8px; } .pay legend { margin-bottom: 8px; font-weight: 600; } .pay .place { padding: 11px 14px; } .pay .note { margin: 14px 0 0; }
 .sum { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; margin: 14px 0 0; } .sum dt { color: var(--muted); } .sum dd { margin: 0; font-variant-numeric: tabular-nums; } .sum .total { padding-top: 10px; border-top: 1px solid var(--line); color: var(--text); font-weight: 700; }
+td .btn.link { min-height: 0; padding: 0; text-align: left; }
+.console + .card, #extra [data-part] + .card[data-part] { margin-top: 16px; }

@@ -79,8 +79,8 @@
 
   extra.about = async () => title("About SyncGenie", "Real-Time Accounting. Zero Manual Effort.") +
     `<div class="two"><section class="card"><div class="pad"><div class="row" style="gap:16px;margin-bottom:16px"><img src="/assets/syncgenie/images/icon.svg" alt="" width="60" height="60"><div><strong style="font-size:18px">SyncGenie</strong><div class="muted">Live Accounting Integration</div></div></div>
-      <p>SyncGenie sends customers, items, invoices and any other doctype you choose from ERPNext to TallyPrime, live, and shows whether both books agree.</p></div></section>
+      <p>SyncGenie sends customers, suppliers, items, invoices and any other doctype you choose from ERPNext to TallyPrime, live, and shows whether both books agree.</p></div></section>
       <section class="card"><header><h2>This installation</h2></header><div class="pad"><dl class="facts"><dt>Version</dt><dd>${esc(about().version)}</dd><dt>Site</dt><dd>${esc(document.body.dataset.site)}</dd><dt>Copyright</dt><dd>2026 Automategenie</dd><dt>Source code</dt><dd><a href="https://github.com/Satheesh-analyst/SyncGenie" target="_blank" rel="noopener">GitHub</a></dd></dl></div></section>
-      <section class="card"><header><h2>Your data</h2></header><div class="pad"><p>Your server talks to your Tally directly, over your own network. SyncGenie sends no accounting data to Automategenie or anybody else.</p></div></section>
+      <section class="card"><header><h2>Your data</h2></header><div class="pad"><p>Only your own server and your own Tally computer are involved. SyncGenie sends no accounting data to Automategenie or anybody else.</p></div></section>
       <section class="card"><header><h2>Automategenie</h2></header><div class="pad"><p>SyncGenie is made by Automategenie.</p></div></section></div>`;
 })();

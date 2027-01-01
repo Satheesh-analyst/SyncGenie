@@ -26,6 +26,7 @@
         "Sales Invoice": ["Sales Invoices", "sales-invoice", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>'],
         "Credit Note": ["Credit Notes", "sales-invoice", '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM15 10H9M11 7.5L8.5 10l2.5 2.5"/>'],
         Customer: ["Customers", "customer", '<circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.6-4 3.4-6 7.2-6s6.600 2 7.2 6"/>'],
+        Supplier: ["Suppliers", "supplier", '<path d="M3 7h11v10H3zM14 10h4l3 3v4h-7"/><circle cx="7.500" cy="18" r="1.800"/><circle cx="17" cy="18" r="1.800"/>'],
         Item: ["Items", "item", '<path d="M12 3l8 4.300v9.400L12 21l-8-4.300V7.300zM4 7.300l8 4.400 8-4.400M12 11.700V21"/>'],
     };
     const OTHER = '<path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5"/>';
@@ -159,7 +160,7 @@
     let about = { manager: false, live: 1, ready: true, companies: [], plan: document.body.dataset.plan || "" }; // from the server, before the first screen
 
     // What the plan opens. The server checks the same for every request; here the pages that are not included are left out of the menu.
-    const PAID = { history: "sales", reconcile: "sales", document: "sales", doctypes: "sales", bank: "addons", customize: "addons" };
+    const PAID = { history: "sales", errors: "sales", reconcile: "sales", document: "sales", doctypes: "sales", bank: "addons", customize: "addons" };
     const allows = part => part === "sales" ? !!about.plan : about.plan === "premium";
     const locked = tab => !!PAID[tab] && !allows(PAID[tab]);
     function draw_plan() {
@@ -169,7 +170,7 @@
     draw_plan();
     const plans_button = () => about.manager ? '<a class="btn pri" href="#subscription">See the plans</a>' : "";
     // A page that the plan does not include, opened by its address
-    const locked_page = tab => `<div class="title"><div><h2>${{ bank: "Bank reconciliation", customize: "Customize", doctypes: "Doctypes", reconcile: "Document reconciliation" }[tab] || "Activity"}</h2></div></div>
+    const locked_page = tab => `<div class="title"><div><h2>${{ bank: "Bank reconciliation", customize: "Customize", doctypes: "Doctypes", reconcile: "Document reconciliation", errors: "Errors" }[tab] || "Activity"}</h2></div></div>
         <div class="notice lock"><strong>${about.plan ? "This is part of the Premium plan" : "Choose a plan to open this page"}</strong><p>${about.manager ? "Your settings are kept." : "Ask your SyncGenie Manager."}</p>${plans_button()}</div>`;
 
     // What is chosen on each page
@@ -219,6 +220,7 @@
         $(".tally").innerHTML = !about.ready ? '<span class="dot"></span><span>Tally not connected yet</span>' : companies.error ? '<span class="dot problem"></span><span>Tally did not answer</span>'
             : `<span class="dot ok"></span><span>Tally connected, ${open} of ${companies.linked.length} companies up</span>`;
         show_overview();
+        if (current === "overview") load_matches();
         return show_companies;
     });
 
@@ -258,18 +260,25 @@
         $("#reconcile .when").textContent = ready ? `${compared.tally_company}, compared ${compared_time}` : "";
         if (!compared) return;
         if (!ready) return put("reconcile", notice(`<span class="text_problem">Not compared.</span> ${esc(compared.error)}`));
-        if (!rows.length) return put("reconcile", notice(`No ${type_info(state.type)[0].toLowerCase()} in ERPNext or Tally on these dates.`));
+        if (!rows.length) return put("reconcile", matching(compared.totals, state.type) + notice(`No ${type_info(state.type)[0].toLowerCase()} in ERPNext or Tally on these dates.`));
 
         const sum = list => [money(list.reduce((total, row) => total + row[1], 0)), list.length];
         const [erp, erp_count] = sum(rows.filter(row => row.erp_state === "Submitted" && row.erp_amount != null).map(row => [0, row.erp_amount]));
         const [sent, sent_count] = sum(rows.filter(row => row.sent != null && row.tally_state !== "Cancelled").map(row => [0, row.sent]));
         const [tally, tally_count] = sum(rows.filter(row => row.tally_amount != null).map(row => [0, row.tally_amount]));
         const bad = rows.filter(row => row.level === "problem").length;
-        put("reconcile", stats([["ERPNext has", erp, `${erp_count} submitted in this company`], ["Sent", sent, `${sent_count} sent, not cancelled`], ["Tally has", tally, many(tally_count, "active voucher")],
+        put("reconcile", matching(compared.totals, state.type) + stats([["ERPNext has", erp, `${erp_count} submitted in this company`], ["Sent", sent, `${sent_count} sent, not cancelled`], ["Tally has", tally, many(tally_count, "active voucher")],
             ["To check", bad, `of ${many(rows.length, "document")}`, bad ? "text_problem" : ""]]) +
             `<div class="tools"><input type="search" placeholder="Search number, customer or amount" aria-label="Search" value="${esc(state.search)}"><span class="count" aria-live="polite"></span><button class="btn" type="button" data-do="csv_reconcile">Export</button></div><div class="list"></div>`);
         list_reconcile();
     }
+
+    const MATCH = [["Documents", "num"], ["ERPNext has", "num"], ["Tally has", "num"], ["Difference", "num"], ["Result"]];
+    const match_cells = t => [`<div>${t.documents}</div>`, `<div class="amount">${money(t.erp)}</div>`, `<div class="amount">${money(t.tally)}</div>`, `<div class="amount${Math.abs(t.difference) >= 0.005 ? " bad" : ""}">${money(t.difference)}</div>`,
+        t.problems ? badge("problem", `${t.problems} to check`) : Math.abs(t.difference) < 0.005 ? badge("ok", "Match") : badge("info", "Not all the same")];
+    // Value matching of every doctype in one table; a click opens its documents below
+    const matching = (totals, here) => !(totals?.length > 1) ? "" : block("matching", "Value matching by doctype", totals.length, totals.some(t => t.problems) ? "problem" : "ok", "What ERPNext has, what Tally has, and the difference", table(
+        [["Doctype"], ...MATCH], totals.map(t => [`<a href="#reconcile/${encodeURIComponent(t.type)}" ${t.type === here ? 'aria-current="true"' : ""}>${esc(type_info(t.type)[0])}</a>`, ...match_cells(t)])));
 
     const reconcile_rows = () => {
         const state = chosen.reconcile;
@@ -374,6 +383,7 @@
     }
     const story = (whole, more = "") => `<ul class="story">${steps_of(whole).map(({ row, css, label, how, erp }) => `<li><div>${badge(css, label)}<div class="small">${esc(how)}</div></div>
         <div>${when(row.time)}<div class="small">${esc(row.user)}</div></div><div>${erp ? `<div>${esc(row.erp_company)}</div>` : `<div>${esc(row.company)}${row.amount == null ? "" : ` <span class="amount">${money(row.amount)}</span>`}</div><div class="small">${details(row)}</div>${about.manager ? `<button class="btn link" type="button" data-do="details" data-log="${esc(row.log)}" data-name="${esc(row.name)}">Technical details</button>` : ""}`}</div></li>`).join("")}${more}</ul>`;
+    const RESEND = ["Customer", "Supplier", "Item"];
     const send_again_button = (type, name) => `<button class="btn" type="button" data-do="send" data-type="${esc(type)}" data-name="${esc(name)}">Send again</button>`;
     const no_company = '<span class="small">Not recorded</span>';
 
@@ -412,7 +422,7 @@
                         <div>${act(doc.last)}<div class="small">${when(doc.last.time)}, ${esc(doc.last.user)}</div></div>
                         <div class="num${sent == null ? " empty" : ""}">${sent == null ? "" : `<div class="amount">${money(sent)}</div>`}</div>
                         <button class="toggle" type="button" aria-expanded="false" aria-label="${esc(doc.name)}: ${many(steps_of(doc.whole).length, "step")}">${many(steps_of(doc.whole).length, "step")}${ARROW}</button></div>
-                        <div class="fold"><div>${story(doc.whole, doc.last.action === "failed" && ["Customer", "Item"].includes(doc.type) ? `<li><div class="does">${send_again_button(doc.type, doc.name)}</div></li>` : "")}</div></div></div>`;
+                        <div class="fold"><div>${story(doc.whole, doc.last.action === "failed" && RESEND.includes(doc.type) ? `<li><div class="does">${send_again_button(doc.type, doc.name)}</div></li>` : "")}</div></div></div>`;
                 }).join(""));
         }).join("");
     }
@@ -425,7 +435,7 @@
         if (document_shown?.[1] !== name || document_shown[0] !== type) return "";
         const known = mark_earlier(rows), last = known.length && latest(known), of = key => known.find(row => row[key])?.[key];
         const gone = last && last.action === "deleted", real = of("doctype") || type;
-        return `<div class="title"><div><h2>${esc(name)}</h2><p>${esc(real)}${of("party") ? `, ${esc(of("party"))}` : ""}</p></div><div class="row">${task ? task_button(task) : last && last.action === "failed" && ["Customer", "Item"].includes(real) ? send_again_button(real, name) : ""}${gone ? "" : `<a class="btn" href="${address(real, name)}">Open in ERPNext</a>`}</div></div>` +
+        return `<div class="title"><div><h2>${esc(name)}</h2><p>${esc(real)}${of("party") ? `, ${esc(of("party"))}` : ""}</p></div><div class="row">${task ? task_button(task) : last && last.action === "failed" && RESEND.includes(real) ? send_again_button(real, name) : ""}${gone ? "" : `<a class="btn" href="${address(real, name)}">Open in ERPNext</a>`}</div></div>` +
             (task ? `<div class="note ${TASKS[task.state][0] === "problem" ? "bad" : ""}"><strong>${TASKS[task.state][1]}</strong><br>${esc(task.message)}</div>` : "") +
             (!known.length ? notice("Nothing is recorded for this document. It was not sent yet, or its activity is older than the days SyncGenie keeps.") :
                 stats([["Last action", ACTIONS[last.action][0], when(last.time), last.action === "failed" ? "text_problem" : ""], ["Company in Tally", `<span style="font-size:15px;color:inherit">${esc(of("company")) || "Not recorded"}</span>`, esc(of("erp_company"))],
@@ -449,6 +459,24 @@
         return { retry: () => button("Send again"), log: () => button("Send again"), now: () => button("Send now"), look: () => button("Look in Tally"), force: () => about.manager ? button("Not in Tally: send again", "force") : "" }[task.action]?.() || "";
     };
 
+    // Value matching of this month for every company that is open in Tally. It is asked behind the page, and again after 5 minutes.
+    let matches = null, matched_at = 0;
+    async function load_matches(again) {
+        if (!companies || companies.error || !about.ready || !allows("sales") || !again && Date.now() - matched_at < 300000) return;
+        matched_at = Date.now();
+        const today = iso(new Date()), found = [];
+        for (const row of companies.linked.filter(one => one.state === "open")) for (const company of row.erpnext) {
+            try { found.push({ company, ...await call("reconcile", { company, from_date: today.slice(0, 8) + "01", to_date: today }) }); } catch (error) { /* the page Reconciliation shows why */ }
+        }
+        matches = found.filter(one => one.ok);
+        show_overview();
+    }
+    function match_today() {
+        const lines = (matches || []).flatMap(one => one.totals.map(t => ({ ...t, company: one.company }))), bad = lines.reduce((sum, t) => sum + t.problems, 0), several = matches?.length > 1;
+        return !about.ready || !about.plan ? "" : block("matching", "Value matching this month", matches ? lines.reduce((sum, t) => sum + t.documents, 0) : "...", bad ? "problem" : "ok", "ERPNext against Tally, by doctype",
+            !matches ? `<div class="calm"><div class="small">${companies?.error ? "Tally does not answer, so nothing can be compared now." : "Comparing with Tally..."}</div></div>` : !lines.length ? '<div class="calm"><div class="small">No documents this month yet.</div></div>'
+                : table([["Doctype"], ...(several ? [["Company"]] : []), ...MATCH], lines.map(t => [`<button class="btn link" type="button" data-do="match_open" data-type="${esc(t.type)}" data-name="${esc(t.company)}">${esc(type_info(t.type)[0])}</button>`, ...(several ? [esc(t.company)] : []), ...match_cells(t)])));
+    }
     function show_overview() {
         if (!attention) return;
         const mine = attention.filter(task => task.state !== "waiting").length, c = companies, up = c ? c.linked.filter(row => row.state === "open").length : 0;
@@ -458,7 +486,7 @@
             stats([["Tally", !about.ready ? "Not connected" : !c ? "Checking..." : c.error ? "No answer" : "Connected", companies_time ? `Checked ${companies_time}` : "&nbsp;", c?.error ? "text_problem" : ""],
                 ["Companies up", c ? `${up} of ${c.linked.length}` : "...", c && up < c.linked.length ? "Open the others in Tally to sync" : "Linked companies"],
                 ["Needs attention", mine, attention.length > mine ? `${attention.length - mine} more waiting for Tally` : mine ? "Not in Tally yet" : "Nothing open", mine ? "text_problem" : ""],
-                ["Sent today", many(sent.length, "voucher"), sent.length ? `Worth ${money(worth)}, credit notes taken off` : "Invoices and credit notes"]]) +
+                ["Sent today", many(sent.length, "voucher"), sent.length ? `Worth ${money(worth)}, credit notes taken off` : "Invoices and credit notes"]]) + match_today() +
             block("attention", "Needs attention", attention.length, mine ? "problem" : attention.length ? "info" : "ok", "", attention.length ? some.map(task => `<div class="task">
                 <div>${badge(...TASKS[task.state])}<div class="small">${when(task.time)}</div></div>
                 <div><div class="name" style="white-space:normal">${link(task.doctype, task.name)}</div><div class="small">${esc(task.doctype)}${task.party ? `, ${esc(task.party)}` : ""}</div></div>
@@ -471,10 +499,50 @@
                 row.amount == null ? "" : `<div class="amount">${money(row.amount)}</div>`, esc(row.user)])) + '<div class="foot"><a class="btn link" href="#history">Open activity</a></div>' : '<div class="calm"><div class="small">Nothing was sent today yet.</div></div>'));
     }
 
+    // ---------------------------------------------------------------- Errors: only what failed, by doctype, with its reason
+    const errors_of = { type: "All", search: "" };
+    async function show_errors([type]) {
+        errors_of.type = type || "All";
+        attention = (await call("attention")).rows;
+        show_attention();
+        return errors_page();
+    }
+    function errors_page() {
+        const all = attention.filter(task => task.state !== "waiting"), waiting = attention.length - all.length, by = group_by(all, task => task.doctype);
+        if (errors_of.type !== "All" && !by.has(errors_of.type)) errors_of.type = "All";
+        const rows = all.filter(task => (errors_of.type === "All" || task.doctype === errors_of.type) && has(task, errors_of.search));
+        return `<div class="title"><div><h2>Errors</h2><p>Only what did not reach Tally, and why. A line goes away when it is solved.</p></div><div class="row"><button class="btn" type="button" data-do="errors_again">Refresh</button></div></div>
+            ${!all.length ? "" : `<div class="chips" role="group" aria-label="Document type">${[["All", all.length], ...[...by].map(([name, list]) => [name, list.length])].map(([name, count]) => `<button class="pick_chip" type="button" data-do="errors_type" data-type="${esc(name)}" aria-pressed="${name === errors_of.type}">${esc(name === "All" ? "All doctypes" : type_info(name)[0])} <b>${count}</b></button>`).join("")}</div>
+            <div class="tools"><input type="search" id="errors_search" placeholder="Search number, party or reason" aria-label="Search" value="${esc(errors_of.search)}"><span class="count" aria-live="polite">${many(rows.length, "error")}</span></div>`}
+            <div class="error_list">${errors_list(rows, all.length)}</div>` + (waiting ? `<p class="line small">${many(waiting, "more document")} ${waiting === 1 ? "is" : "are"} only waiting for Tally and will be sent automatically: see <a href="#overview">Overview</a>.</p>` : "");
+    }
+    const errors_list = (rows, any) => !any ? '<div class="block"><div class="calm"><svg viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></svg><div><strong>No errors</strong><div class="small">Everything that was sent is in Tally.</div></div></div></div>'
+        : !rows.length ? notice("Nothing matches your search.") : [...group_by(rows, task => task.doctype)].map(([type, mine]) => block("errors " + type, type_info(type)[0], mine.length, "problem", "", mine.map(task => `<div class="task">
+            <div>${badge(...TASKS[task.state])}<div class="small">${when(task.time)}</div></div>
+            <div><div class="name" style="white-space:normal">${link(task.doctype, task.name)}</div>${task.party ? `<div class="small">${esc(task.party)}</div>` : ""}</div>
+            <div>${esc(task.message.split("\n")[0])}</div>
+            <div class="does">${task_button(task)}<a class="btn" href="${address(task.doctype, task.name)}">Open in ERPNext</a></div></div>`).join(""))).join("");
+    document.addEventListener("input", event => {
+        if (event.target.id !== "errors_search") return;
+        errors_of.search = event.target.value;
+        const all = attention.filter(task => task.state !== "waiting"), rows = all.filter(task => (errors_of.type === "All" || task.doctype === errors_of.type) && has(task, errors_of.search));
+        $(".error_list").innerHTML = errors_list(rows, all.length);
+        $("#extra .count").textContent = many(rows.length, "error");
+    });
+
     // ---------------------------------------------------------------- Actions
     const DO = {
         close_panel,
-        refresh: () => Promise.all([load_overview(), load_companies()]),
+        refresh: () => { matched_at = 0; return Promise.all([load_overview(), load_companies()]); },
+        match_open: button => { // the same company and month on the Reconciliation page
+            const form = $("#reconcile form"), today = iso(new Date());
+            form.elements.company.value = button.dataset.name; form.elements.from_date.value = today.slice(0, 8) + "01"; form.elements.to_date.value = today;
+            filter_text("reconcile");
+            if (opened.reconcile) load_reconcile();
+            location.hash = "reconcile/" + encodeURIComponent(button.dataset.type);
+        },
+        errors_again: () => route(),
+        errors_type: button => { location.hash = "errors" + (button.dataset.type === "All" ? "" : "/" + encodeURIComponent(button.dataset.type)); },
         all_tasks: () => { all_tasks = true; show_overview(); },
         resume: async () => { await api("save_settings", { values: { enabled: 1 } }); about.live = 1; toast("Live sync is on"); show_overview(); },
         send: async button => {
@@ -504,7 +572,7 @@
         csv_history: () => save_csv(`Tally activity ${type_info(chosen.history.type)[0]}.csv`, ["Time", "Action", "Document type", "Document", "Party", "Company in Tally", "ERPNext company", "Amount sent", "Voucher ID", "Who", "How", "Message"],
             history_rows().map(row => [row.time, action_text(row), row.doctype, row.name, row.party, row.company, row.erp_company, row.amount, row.voucher_id, row.user, row.how, row.message])),
     };
-    const after_send = () => Promise.all([current === "history" && load_history(), current === "reconcile" && load_reconcile(), current === "document" && route(), current === "overview" ? load_overview() : check_failures()]);
+    const after_send = () => Promise.all([current === "history" && load_history(), current === "reconcile" && load_reconcile(), ["document", "errors"].includes(current) && route(), current === "overview" ? load_overview() : check_failures()]);
     document.addEventListener("click", async event => {
         const button = event.target.closest("[data-do]");
         if (!button || button.disabled) return;
@@ -542,7 +610,7 @@
             [...group_by(list, row => row.doctype)].map(([type, mine]) => `<h3>${esc(type_info(type)[0])} (${mine.length})</h3><ul>${mine.map(row => `<li>
                 <div><div class="name" style="white-space:normal">${link(type, row.name)}</div><div class="small">${row.party ? esc(row.party) + ", " : ""}${when(row.time)}</div></div>
                 <div class="alert_does">${task_button(row)}<button class="bin" type="button" data-clear="${esc(alert_key(row))}" aria-label="Clear the alert of ${esc(row.name)}" title="Clear this alert">${BIN}</button></div>
-                <div class="small">${esc(row.message.split("\n")[0])}</div></li>`).join("")}</ul>`).join("")) + "</div>" + (cleared.length ? `<div class="alert_back"><button class="alert_text" type="button" data-bring_back>Show ${many(cleared.length, "cleared alert")}</button></div>` : "") + (list.length ? '<div class="foot"><a class="btn link" href="#overview">Open Overview</a></div>' : "");
+                <div class="small">${esc(row.message.split("\n")[0])}</div></li>`).join("")}</ul>`).join("")) + "</div>" + (cleared.length ? `<div class="alert_back"><button class="alert_text" type="button" data-bring_back>Show ${many(cleared.length, "cleared alert")}</button></div>` : "") + (list.length ? '<div class="foot"><a class="btn link" href="#errors">Open Errors</a></div>' : "");
         if ($(".alert_list", alert_box)) $(".alert_list", alert_box).scrollTop = top;
     }
     alert_box.addEventListener("click", async event => {
@@ -574,7 +642,7 @@
     // ---------------------------------------------------------------- Page
     const opened = {}, SHOW = { reconcile: show_reconcile, history: show_history }, LIST = { reconcile: list_reconcile, history: list_history };
     const DASHBOARD = ["overview", "reconcile", "history", "companies"];
-    const extra = { document: show_document, locked: ([tab]) => locked_page(tab) }; // pages that are drawn as a whole: name -> function(parts of the address) giving the HTML
+    const extra = { document: show_document, errors: show_errors, locked: ([tab]) => locked_page(tab) }; // pages that are drawn as a whole: name -> function(parts of the address) giving the HTML
     let current = "";
     const drawer = open => {
         document.body.classList.toggle("side_open", open);
@@ -620,7 +688,7 @@
         remember();
         if (opened[tab] && tab !== "overview") return;
         opened[tab] = true;
-        if (tab === "overview") load_overview();
+        if (tab === "overview") { load_overview(); load_matches(); }
         if (tab === "history") load_history();
         if (tab === "reconcile" && companies) load_reconcile();
     }

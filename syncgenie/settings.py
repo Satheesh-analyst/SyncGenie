@@ -7,7 +7,8 @@ from frappe.utils import cint
 SETTINGS = "SyncGenie Settings"
 BILL = "SyncGenie Payment"
 SOURCES = ("Demo", "Automategenie")  # who may open a plan: the demo purchase, later the billing service. Not a payment noted down by hand in 3.0
-# What each plan opens. sales: customers, items, sales invoices, credit notes. addons: every other doctype, customizing and the bank
+# What each plan opens. sales: customers, suppliers, items, sales invoices, credit notes, live on submit.
+# addons: cancel, delete and change values, every other doctype, customizing and the bank
 ALLOWS = {"economy": ("sales",), "premium": ("sales", "addons")}
 
 
@@ -31,6 +32,28 @@ def need(part):
     if part not in ALLOWS.get(mine, ()):
         frappe.throw(_("This is part of the Premium plan. Open Subscription in SyncGenie to change the plan.") if mine
                      else _("Choose a plan first: open Subscription in SyncGenie."), title=_("Not in your plan"))
+
+
+BY_KEY = "Connection key"
+
+
+def by_key():
+    """True when Tally is reached through the connector and its key, False for a direct address."""
+    return (get().connect_by or BY_KEY) == BY_KEY
+
+
+def connected():
+    """Is a way to Tally set up? Says nothing about whether Tally answers now."""
+    if not by_key():
+        return bool(get().tally_url)
+    from syncgenie import connector
+
+    return connector.has_key()
+
+
+def addon(name):
+    """invoice_cancel, invoice_delete or invoice_edit: switched on, and part of the plan."""
+    return bool(cint(get().get(name)) and allows("addons"))
 
 
 def live():
@@ -73,16 +96,25 @@ def legacy(key):
     if key == "tally_return_values":
         return cint(s.return_from_tally)
     if key == "tally_customer_rule":
-        return "lead" if (s.customer_companies or "").startswith("The company") else "all"
+        rule = s.customer_companies or ""
+        return "deal" if "CRM Deal" in rule else "lead" if "Lead" in rule else "all"
     if key == "tally_ledger_map":
         return ledger_map() or None
     if key == "tally_ledger_format":
         return "legacy" if s.ledger_format == "Older" else "new"
     if key == "tally_rename_items":
         return cint(s.rename_items)
-    if key.startswith("tally_sync_"):  # tally_sync_customers / _items / _invoices
+    if key == "tally_connected":
+        return int(connected())
+    if key == "tally_by_key":
+        return int(by_key())
+    if key.startswith("tally_invoice_"):  # tally_invoice_cancel / _delete / _edit
+        return int(addon(key[len("tally_"):]))
+    if key == "tally_supplier_approved_states":
+        return [x.strip() for x in (s.supplier_approved_state or "").split(",") if x.strip()]
+    if key.startswith("tally_sync_"):  # tally_sync_customers / _suppliers / _items / _invoices
         return int(bool(cint(s.get(key[len("tally_"):])) and live()))
     field = {"tally_url": "tally_url", "tally_timeout": "timeout", "tally_round_off_ledger": "round_off_ledger",
              "tally_discount_ledger": "discount_ledger", "tally_godown": "godown", "tally_sales_voucher_type": "sales_voucher_type",
-             "tally_credit_note_voucher_type": "credit_note_voucher_type", "tally_customer_group": "customer_group"}.get(key)
+             "tally_credit_note_voucher_type": "credit_note_voucher_type", "tally_customer_group": "customer_group", "tally_supplier_group": "supplier_group"}.get(key)
     return (s.get(field) or None) if field else None

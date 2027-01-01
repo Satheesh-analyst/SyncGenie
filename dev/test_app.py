@@ -50,6 +50,7 @@ fails("cannot be switched on beside it", lambda: api.save_settings({"enabled": 1
 ok("system check says so", __import__("syncgenie.check", fromlist=["x"]).app()[0]["state"] == "bad"); sim.OLD_APPS.clear()
 api.save_settings({"enabled": 1}); s = frappe.get_doc("SyncGenie Settings"); ok("switched on after it is gone", s.enabled == 1)
 ok("upgrade keeps settings", s.tally_url == "http://10.0.0.9:9000" and [(r.company, r.tally_company) for r in s.companies] == [(CO, "NOVA WINDOWS")] and len(s.ledger_map) == 1 and "Lead" in s.customer_companies)
+DIRECT = (s.connect_by, s.invoice_cancel, s.invoice_delete, s.invoice_edit)
 ok("old popup off, other script untouched", DB["Client Script"]["old popup"]["enabled"] == 0 and DB["Client Script"]["other"]["enabled"] == 1)
 ok("history comes over", len(DB["SyncGenie Activity"]) == 5 and history("OLD-1")[0]["amount"] == 10 and history("OLD-1")[0]["party"] == 'Kavi "K" & Sons' and str(history("OLD-1")[0]["time"]).startswith("2026-12-10") and "<A/>" in history("OLD-1")[0]["details"], history("OLD-1"))
 ok("memory comes over", live_sync._synced_before("OLD-1") and live_sync.voucher_memory("OLD-1")["voucher_id"] == "21" and live_sync.voucher_memory("OLD-2")["cancelled"] and not live_sync._synced_before("OLD-3") and memory.STORE.hkeys(live_sync._PENDING_KEY) == ["WAIT-1"])
@@ -62,7 +63,9 @@ frappe.conf.clear(); frappe.cache.h.clear(); DB["SyncGenie Activity"].clear(); D
 DB["SyncGenie Settings"] = {}; install.after_install()
 ok("new site: every linked company", frappe.get_doc("SyncGenie Settings").customer_companies == "All linked companies")
 ok("not ready yet", not api.start()["ready"])
-api.save_settings({"tally_url": url, "timeout": 2})
+ok("new site: key, and no add-on", (lambda s: (s.connect_by, s.invoice_cancel, s.invoice_delete, s.invoice_edit, s.sync_suppliers))(frappe.get_doc("SyncGenie Settings")) == ("Connection key", 0, 0, 0, 1))
+ok("old site: the address stays, and everything it did", DIRECT == ("Direct address", 1, 1, 1), DIRECT)
+api.save_settings({"connect_by": "Direct address", "tally_url": url, "timeout": 2, "invoice_cancel": 1, "invoice_delete": 1, "invoice_edit": 1})  # the add-ons; without them: see 4.0
 fails("bad address refused", lambda: api.save_settings({"tally_url": "javascript:alert(1)"}), "must look like")
 t = api.test_connection()
 ok("connection finds companies", t["ok"] and t["suggestions"] == {CO: "NOVA WINDOWS PVT LTD", "Testing Company": "Testing Company"}, t)
@@ -73,7 +76,7 @@ ok("year left out", [api._without_year(n) for n in ("A PVT LTD - FY 2026-27", "A
 api.save_settings(companies=[{"company": CO, "tally_company": "NOVA WINDOWS PVT LTD", "enabled": 1}])
 ok("ready", api.start()["ready"] and api.start()["companies"] == [CO])
 made = api.quick_setup()
-ok("ready-made mappings, all off", len(made["made"]) == 17 and not any(m["enabled"] for m in made["mappings"]), made["made"])
+ok("ready-made mappings, all off", len(made["made"]) == 16 and not any(m["enabled"] for m in made["mappings"]), made["made"])
 ok("quick setup twice adds none", api.quick_setup()["made"] == [])
 MAP = {m["template"]: m["name"] for m in api.mapping_list()}
 def on(key, **kw):
@@ -163,12 +166,12 @@ fails("paused: no delete of a sent invoice", lambda: sim.erase("Sales Invoice", 
 api.save_settings({"enabled": 1}); engine.retry_failed(); ok("caught up", not task("Kavi & Sons") and V("SINV-4C")["cancelled"] and not task("SINV-4C"), (task("Kavi & Sons"), task("SINV-4C")))
 
 # --- dashboard: who sees what
-d = dashboard.get_data("history", from_date="2026-01-01", to_date="2026-12-31", document_type="Credit Note"); ok("history by type", {r["doctype"] for r in d["rows"]} == {"Credit Note"} and d["types"]["Credit Note"]["documents"] == 1 and d["types"]["Sales Invoice"]["documents"] > 3, d["types"])
-ok("page address of the web page still works", {"counts", "rows", "total"} <= set(dashboard.get_data("history", from_date="2026-01-01", to_date="2026-12-31")))
+d = dashboard.get_data("history", from_date="2026-01-01", to_date=sim.utils.today(), document_type="Credit Note"); ok("history by type", {r["doctype"] for r in d["rows"]} == {"Credit Note"} and d["types"]["Credit Note"]["documents"] == 1 and d["types"]["Sales Invoice"]["documents"] > 3, d["types"])
+ok("page address of the web page still works", {"counts", "rows", "total"} <= set(dashboard.get_data("history", from_date="2026-01-01", to_date=sim.utils.today())))
 c = dashboard.get_data("companies"); ok("companies", [(x["erpnext"], x["state"]) for x in c["linked"]] == [([CO], "open")] and c["other_open"] == ["Testing Company"], c)
 frappe.session.user = "accounts@example.com"; ok("accounts user sees the dashboard", api.start()["manager"] is False and dashboard.get_data("attention") and dashboard.get_data("companies")["linked"])
 for name, call in (("setup", api.bootstrap), ("settings", lambda: api.save_settings({"enabled": 0})), ("details", lambda: api.activity_detail("x")), ("resync", lambda: api.allow_resync("SINV-1")), ("force", lambda: api.retry("x", 1)), ("connection", api.test_connection)): fails(f"accounts user: no {name}", call, "not permitted")
-sim.COMPANIES["accounts@example.com"] = ["Testing Company"]; d = dashboard.get_data("history", from_date="2026-01-01", to_date="2026-12-31"); ok("only own companies", not d["rows"] and not dashboard.get_data("companies")["linked"] and not any(r["doctype"] == "Sales Invoice" for r in dashboard.get_data("attention")["rows"]), d["rows"][:2])
+sim.COMPANIES["accounts@example.com"] = ["Testing Company"]; d = dashboard.get_data("history", from_date="2026-01-01", to_date=sim.utils.today()); ok("only own companies", not d["rows"] and not dashboard.get_data("companies")["linked"] and not any(r["doctype"] == "Sales Invoice" for r in dashboard.get_data("attention")["rows"]), d["rows"][:2])
 fails("other company refused", lambda: dashboard.get_data("reconcile", CO, "2026-12-22", "2026-12-22"), "no access"); sim.COMPANIES.clear()
 frappe.session.user = "clerk@example.com"; fails("others see nothing", api.start, "not permitted"); fails("nor the data", lambda: dashboard.get_data("companies"), "not permitted"); frappe.session.user = "Administrator"
 
@@ -212,7 +215,7 @@ DB["Client Script"]["old popup"]["enabled"] = 1; ok("old script still on", line_
 frappe.session.user = "accounts@example.com"; fails("accounts user: no system check", api.check_everything, "not permitted"); frappe.session.user = "Administrator"
 
 # --- every other voucher type
-for k in ("supplier", "purchase_invoice", "purchase_return", "receipt", "payment", "contra", "journal", "stock_entry", "delivery_note", "purchase_receipt", "sales_order", "purchase_order", "warehouse", "uom", "item_group", "cost_center"): on(k)
+for k in ("purchase_invoice", "purchase_return", "receipt", "payment", "contra", "journal", "stock_entry", "delivery_note", "purchase_receipt", "sales_order", "purchase_order", "warehouse", "uom", "item_group", "cost_center"): on(k)
 api.save_settings(ledger_map={f"Cost of Goods Sold - {AB}": "Purchase Accounts"})
 def sent(name, vt):
     sim.flush(); l = last(name); v = next((x["el"] for k, x in B["vouchers"].items() if k.endswith("-" + name)), None)
@@ -245,14 +248,14 @@ on("journal", cancel_in_tally=1); frappe.get_doc("Journal Entry", "JV-1").cancel
 def state(n, dt="Purchase Invoice"): return api.document_state(dt, n)
 def rec_row(n): r = dashboard.get_data("reconcile", CO, "2026-12-22", "2026-12-22"); return next((x for x in r["rows"] if x["name"] == n), {}), r["types"]
 def buy(n, **k): invoice(n, dt="Purchase Invoice", party="Glass Depot", lines=(("DOOR-01", 1, 122, "Nos"),), **k)
-for k_ in ("supplier", "purchase_invoice"): frappe.get_doc("SyncGenie Mapping", MAP[k_]).update({"enabled": 0}).save()
+api.save_settings({"sync_suppliers": 0}); frappe.get_doc("SyncGenie Mapping", MAP["purchase_invoice"]).update({"enabled": 0}).save()
 new("Supplier", name="Glass Depot", supplier_name="Glass Depot").insert(); new("Item", name="DOOR-01", item_name="Teak", item_group="Sliding", stock_uom="Nos", is_stock_item=1).store()
 buy("BUY-0"); sim.flush(); ok("mapping off: no button", not state("BUY-0")["applies"])
 m = api.get_mapping(MAP["purchase_invoice"]); m["enabled"] = 1; api.save_mapping(json.dumps(m)); ok("saved in the editor: on at once", "Purchase Invoice" in api.form_documents())
 ok("submitted before: button, no status", state("BUY-0")["applies"] and state("BUY-0")["state"] == "", state("BUY-0")); ok("and listed as not synced", rec_row("BUY-0")[0].get("status") == "Not synced" and "Purchase Invoice" in rec_row("BUY-0")[1], rec_row("BUY-0"))
 ok("its box is in Activity", "Purchase Invoice" in dashboard.get_data("history", from_date="2026-12-22", to_date="2026-12-22")["types"])
 r = api.send("Purchase Invoice", "BUY-0"); ok("supplier missing: says what to do", r[0]["status"] == "Failed" and "switch on Suppliers" in r[0]["message"], r); ok("status with the reason", state("BUY-0")["state"] == "failed" and state("BUY-0")["again"] and "Suppliers" in state("BUY-0")["message"], state("BUY-0")); ok("failed in Reconciliation", rec_row("BUY-0")[0]["status"] == "Failed", rec_row("BUY-0")[0])
-api.toggle_mapping(MAP["supplier"], 1); r = api.send("Purchase Invoice", "BUY-0"); ok("new supplier and new item are created, then the voucher", r[0]["status"] == "Success" and "glass depot" in B["Ledger"] and "door-01" in B["StockItem"], r)
+api.save_settings({"sync_suppliers": 1}); r = api.send("Purchase Invoice", "BUY-0"); ok("new supplier and new item are created, then the voucher", r[0]["status"] == "Success" and "glass depot" in B["Ledger"] and "door-01" in B["StockItem"], r)
 ok("synced, with voucher ID", state("BUY-0")["state"] == "synced" and state("BUY-0")["voucher_id"], state("BUY-0")); x = rec_row("BUY-0")[0]; ok("match", x["status"] == "Match" and x["erp_amount"] == x["tally_amount"] == x["sent"] == 144, x)
 buy("BUY-1"); sim.flush(); ok("submit sends by itself", state("BUY-1")["state"] == "synced"); key = next(k_ for k_ in B["vouchers"] if k_.endswith("-BUY-1")); keep = B["vouchers"].pop(key); ok("deleted in Tally: missing", rec_row("BUY-1")[0]["status"] == "Missing in Tally", rec_row("BUY-1")[0])
 B["vouchers"][key] = keep; keep["el"].find("LEDGERENTRIES.LIST/AMOUNT").text = "150.00"; ok("changed in Tally: differs", rec_row("BUY-1")[0]["status"] == "Amount differs", rec_row("BUY-1")[0])
@@ -337,7 +340,7 @@ item("M-NONE"); ok("without a company in the item too", where("M-NONE") == (True
 api.save_settings(companies=[two[0], {**two[1], "new_items": 0}]); item("M-ONE", item_defaults=[{"company": "Testing Company"}]); ok("an unticked company does not get it", where("M-ONE") == (True, False))
 ok("ticks come back to the screen", {c["company"]: c["new_items"] for c in api.bootstrap()["companies"]} == {CO: 1, "Testing Company": 0, "Sample Studio": 1})
 fails("nothing ticked is refused", lambda: api.save_settings(companies=[{**c, "new_items": 0} for c in two]), "tick at least one")
-api.save_settings(companies=two); TALLY.open.remove("Testing Company"); n = len(sim.POPUPS); item("M-CLOSED"); ok("a closed company does not hold up the other", where("M-CLOSED") == (True, False) and "M-CLOSED" in live_sync.failed_names("Item") and "not in every Tally company yet" in str(sim.POPUPS[n:]), sim.POPUPS[n:])
+api.save_settings(companies=two); TALLY.open.remove("Testing Company"); n = len(sim.POPUPS); item("M-CLOSED"); ok("a closed company does not hold up the other", where("M-CLOSED") == (True, False) and "M-CLOSED" in live_sync.failed_names("Item") and task("M-CLOSED")["action"] == "retry", task("M-CLOSED"))
 TALLY.open.append("Testing Company"); n = len(TALLY.requests); live_sync.push_item("M-CLOSED"); ok("after it is opened, only that one is asked", where("M-CLOSED") == (True, True) and "M-CLOSED" not in live_sync.failed_names("Item") and not any("NOVA" in q for q in TALLY.requests[n:]))
 api.save_settings({"items_everywhere": 0})
 frappe.conf.tally_item_companies = ["Nova Windows"]; item("M-OLDCONF", item_defaults=[{"company": CO}]); ok("switch off: a leftover of the earlier app in site_config is not used", where("M-OLDCONF") == (True, False), where("M-OLDCONF")); frappe.conf.pop("tally_item_companies")
@@ -459,15 +462,17 @@ frappe.session.user = "accounts@example.com"; fails("buy: managers only", lambda
 billing.buy("economy", "card"); r = billing.overview(); ok("economy: open at once, one bill of 1999", api.start()["plan"] == r["plan"] == "economy" and [(b["amount"], b["plan"], b["method"], b["number"]) for b in r["bills"]] == [(1999, "Economy", "Card", "DEMO-0001")] and r["next_bill"] == sim.utils.add_months(TODAY, 1), r["bills"])
 fails("buy: not the same plan twice", lambda: billing.buy("economy", "upi"), "already")
 engine.retry_failed(); sim.flush(); ok("economy: what waited goes now", "PLAN-IT" not in live_sync.failed_names("Item"), live_sync.last_error("Item", "PLAN-IT"))
-r = live_sync.push_configured_invoice(sim.popup("PLAN-0")); ok("economy: invoices go", r["ok"], r); ok("economy: the Sync button is there, no add-on buttons", boot() == {"doctypes": [], "invoices": 1})
-ok("economy: activity shows sales only", set(hist()["types"]) <= {"Sales Invoice", "Credit Note", "Customer", "Item"} and all(x["doctype"] in dashboard.CORE_TYPES for x in hist()["rows"]) and hist()["rows"])
+r = live_sync.push_configured_invoice(sim.popup("PLAN-0")); ok("economy: the popup is an add-on", not r["ok"] and "switched off" in r["error"], r); r = live_sync.push_configured_invoice({"sales_invoice_id": "PLAN-0", "auto": 1}); ok("economy: the invoice submitted without a plan went by itself", V("PLAN-0") and not r["ok"] and "already in Tally" in r["error"], r); ok("economy: the Sync button is there, no add-on buttons", boot() == {"doctypes": [], "invoices": 1})
+ok("economy: activity shows sales only", set(hist()["types"]) <= {"Sales Invoice", "Credit Note", "Customer", "Supplier", "Item"} and all(x["doctype"] in dashboard.CORE_TYPES for x in hist()["rows"]) and hist()["rows"])
 some = next(iter(DB["SyncGenie Mapping"].values()))["name"]
-for what, fn in (("customize", api.doctypes), ("its settings", lambda: api.get_mapping(some)), ("switching on", lambda: api.toggle_mapping(some, 1)), ("adding", lambda: api.quick_setup("supplier")), ("bank", lambda: bank_api.accounts(CO)), ("statement", lambda: bank_api.read_statement("a.csv", "")), ("send button", lambda: api.send("Supplier", "Glass House")),
+for what, fn in (("customize", api.doctypes), ("its settings", lambda: api.get_mapping(some)), ("switching on", lambda: api.toggle_mapping(some, 1)), ("adding", lambda: api.quick_setup("supplier")), ("bank", lambda: bank_api.accounts(CO)), ("statement", lambda: bank_api.read_statement("a.csv", "")), ("send button", lambda: api.send("Purchase Invoice", "BUY-0")),
                  ("document", lambda: dashboard.get_data("document", document_type="Payment Entry", name="X"))): fails(f"economy: add-on {what} is closed on the server", fn, "Premium")
-had = {k: v["enabled"] for k, v in DB["SyncGenie Mapping"].items()}; m = frappe.get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == "supplier")); m.enabled = 1; m.save(); n = len(TALLY.requests)
-new("Supplier", name="Plan Supplier", supplier_name="Plan Supplier", supplier_group="All").insert(); sim.flush(); ok("economy: an add-on document is not sent", len(TALLY.requests) == n and engine.run(m.name, "Supplier", "Plan Supplier") == [])
+had = {k: v["enabled"] for k, v in DB["SyncGenie Mapping"].items()}; m = frappe.get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == "warehouse")); m.enabled = 1; m.save(); n = len(TALLY.requests)
+new("Warehouse", name=f"Plan Yard - {AB}", company=CO, warehouse_name="Plan Yard").insert(); sim.flush(); ok("economy: an add-on document is not sent", len(TALLY.requests) == n and engine.run(m.name, "Warehouse", f"Plan Yard - {AB}") == [])
+new("Supplier", name="Plan Supplier", supplier_name="Plan Supplier").insert(); sim.flush(); ok("economy: suppliers are built in", "plan supplier" in TALLY.books[T1]["Ledger"], history("Plan Supplier"))
+n = len(TALLY.requests)
 billing.buy("premium", "upi"); r = billing.overview(); ok("upgrade: premium, a new bill, the old plan ended", r["plan"] == "premium" and [b["amount"] for b in r["bills"]] == [4999, 1999] and sum(not p.get("ended_on") for p in PAY.values() if p.get("source")) == 1, r["bills"])
-frappe.get_doc("Supplier", "Plan Supplier").save(); sim.flush(); ok("premium: add-ons go again, the mapping was kept", len(TALLY.requests) > n and "plan supplier" in TALLY.books[TALLY.open[0]]["Ledger"]); ok("premium: customize and bank are open", api.doctypes() and bank_api.accounts(CO) and "Supplier" in boot()["doctypes"])
+frappe.get_doc("Warehouse", f"Plan Yard - {AB}").save(); sim.flush(); ok("premium: add-ons go again, the mapping was kept", len(TALLY.requests) > n and "plan yard" in TALLY.books[T1]["Godown"]); ok("premium: customize and bank are open", api.doctypes() and bank_api.accounts(CO) and "Warehouse" in boot()["doctypes"])
 for k, v in had.items(): DB["SyncGenie Mapping"][k]["enabled"] = v
 engine.clear_cache()
 billing.cancel(); r = billing.overview(); ok("cancel: ends at once, the bills stay", api.start()["plan"] == "" and len(r["bills"]) == 2 and r["next_bill"] == ""); billing.cancel()

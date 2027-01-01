@@ -1,4 +1,4 @@
-"""Customers, items, sales invoices and credit notes: hooks.py sends their events here, tally/live_sync.py does the work.
+"""Customers, suppliers, items, sales invoices and credit notes: hooks.py sends their events here, tally/live_sync.py does the work.
 Every other document type goes through engine.py and its SyncGenie Mapping."""
 
 import frappe
@@ -23,8 +23,9 @@ def on_document(doc, method=None):
         s, plan = settings.get(), settings.plan()
     except Exception:
         return  # the app is being installed or removed: never block a save
-    feature = tally.FEATURE.get(doc.doctype)
-    if not s.tally_url or not feature or not cint(s.get(f"sync_{feature}")):
+    if doc.doctype not in tally.FEATURE or not settings.connected():
+        return
+    if not (tally.parties(doc) if doc.doctype in ("Address", "Contact", "Bank Account") else cint(s.get(f"sync_{tally.FEATURE[doc.doctype]}"))):
         return
     if cint(s.enabled) and plan:
         return tally.handle(doc, method)
@@ -43,9 +44,20 @@ def on_rename(doc, method=None, old=None, new=None, merge=False):
 def _while_paused(doc, method):
     """Nothing goes to Tally now, but nothing is lost either."""
     if doc.doctype == "Sales Invoice":
+        s = settings.get()
+        if method == "on_submit":
+            if not settings.addon("invoice_edit") and tally.linked_company(doc.company):
+                tally._pending_add(doc.name, {"auto": 1})
+                tally.set_status("Sales Invoice", doc.name, "Failed", PAUSED)
+            return
+        if method == "on_cancel":
+            tally._pending_remove(doc.name)
+            tally.set_status("Sales Invoice", doc.name, "Synced")
         memory = tally.voucher_memory(doc.name)
         if not memory or memory.get("missing"):
             return
+        if method == "after_delete" or not cint(s.invoice_delete if method == "on_trash" else s.invoice_cancel):
+            return tally._stays(doc, "cancelled") if method == "on_cancel" else None
         if method == "on_trash":
             frappe.throw(_("{0} is in Tally, and live sync is paused. Switch live sync on in SyncGenie first. Nothing was deleted.").format(doc.name),
                          title=_("Live sync is paused"))
@@ -53,11 +65,10 @@ def _while_paused(doc, method):
             tally._cache().hset(tally._CANCEL_KEY, doc.name, frappe.session.user)
             frappe.msgprint(_("Live sync is paused. {0} will be cancelled in Tally when it is on again.").format(doc.name), alert=True, indicator="orange")
         return
-    if doc.doctype in ("Customer", "Item"):
+    if doc.doctype in ("Customer", "Supplier", "Item"):
         names = [] if doc.get("disabled") else [(doc.doctype, doc.name)]
-    elif doc.doctype == "Bank Account":
-        names = [("Customer", doc.party)] if doc.get("party_type") == "Customer" and doc.get("party") else []
     else:
-        names = [("Customer", link.link_name) for link in doc.get("links") or [] if link.link_doctype == "Customer" and link.link_name]
+        names = tally.parties(doc)
     for doctype, name in names:
-        tally.set_status(doctype, name, "Failed", PAUSED)
+        if cint(settings.get().get(f"sync_{tally.FEATURE[doctype]}")):
+            tally.set_status(doctype, name, "Failed", PAUSED)

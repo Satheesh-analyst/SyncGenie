@@ -1,6 +1,6 @@
 # Setup guide
 
-How to connect ERPNext to TallyPrime, from start to finish. Most of it is done once, by the person who looks after your computers. Allow about 30 minutes.
+How to connect ERPNext to TallyPrime, from start to finish. Most of it is done once, by the person who looks after your computers. Allow about 15 minutes with a connection key, or 30 with a direct address.
 
 > **Never open port 9000 to the internet**, for example with port forwarding on a router. Tally has no password on it, so anyone could read and change your books.
 
@@ -19,6 +19,8 @@ The app shows this guide too, under **Setup guide**: only the parts you need, wi
 
 *Send them these questions first*
 
+Only when you connect with a direct address.
+
 Needed only when Tally runs: at a Tally hosting company.
 
 1. Can TallyPrime run with its server switched on, on port 9000?
@@ -32,6 +34,8 @@ Needed only when Tally runs: at a Tally hosting company.
 ## 2. Tailscale on the ERPNext server
 
 *On the ERPNext server (Linux), with administrator rights*
+
+Only when you connect with a direct address.
 
 Needed only when Tally runs: on a computer in our office, and ERPNext is somewhere else; on our own cloud server (Windows); at a Tally hosting company.
 
@@ -58,6 +62,8 @@ Needed only when Tally runs: on a computer in our office, and ERPNext is somewhe
 
 *On the Windows computer or server where TallyPrime runs (Windows 10 or Windows Server 2016, or later)*
 
+Only when you connect with a direct address.
+
 Needed only when Tally runs: on a computer in our office, and ERPNext is somewhere else; on our own cloud server (Windows); at a Tally hosting company.
 
 1. Download Tailscale from [tailscale.com/download](https://tailscale.com/download) and install it.
@@ -83,9 +89,33 @@ Needed only when Tally runs: on a computer in our office, and ERPNext is somewhe
 
 > Is the port off again after Tally was closed? Tally could not save the setting. Close it, right-click its icon, choose **Run as administrator**, set it once more, then open Tally normally.
 
-## 5. Windows firewall
+## 5. Connection key and connector
+
+*In SyncGenie, then on the Windows computer where TallyPrime runs*
+
+Only when you connect with a connection key.
+
+1. In SyncGenie, open **Setup > Connection**, choose **With a connection key** and press **Make a key**. Copy it: it is shown only once.
+2. On the Tally computer, sign in to Windows as the user who works with Tally. Open SyncGenie in a browser there and download the connector from the same page.
+3. Open **PowerShell** (not as administrator) and run the command that the page shows. It looks like this:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Downloads\syncgenie_connector.ps1" -Setup -Site https://your-site
+   ```
+4. Paste the key when it asks, and press Enter. It is not shown. The page in SyncGenie then says **Connector is running**.
+5. In the Windows power settings, set sleep to **Never** when plugged in.
+
+> **Treat the key like a password.** It works on one computer only: the first one that uses it. For another computer, or when somebody else has seen it, make a new key. The old one stops at once.
+
+> The connector makes outgoing connections to your site only, and opens no port. It starts when that Windows user signs in. Its file connector.log is in %LOCALAPPDATA%\SyncGenie.
+
+> To remove it, run the same file there with **-Remove**, then delete the key in SyncGenie.
+
+## 6. Windows firewall
 
 *On the Tally computer*
+
+Only when you connect with a direct address.
 
 1. Open **PowerShell as administrator** and allow only the ERPNext server on this port:
 
@@ -94,22 +124,24 @@ Needed only when Tally runs: on a computer in our office, and ERPNext is somewhe
    ```
 2. Did Windows ask earlier whether TallyPrime may use the network? That made a wider rule. Open **Windows Defender Firewall > Advanced settings > Inbound Rules** and switch off the rules named TallyPrime, so that only the new one counts.
 
-## 6. Enter the address
+## 7. Enter the address
 
 *In SyncGenie*
 
+Only when you connect with a direct address.
+
 1. Type the address of the Tally computer. SyncGenie then checks every step on the way and tells you where it stops.
 
-## 7. Link companies and choose doctypes
+## 8. Link companies and choose doctypes
 
 *In SyncGenie*
 
 1. Under **Link companies**, choose the Tally company for each ERPNext company. A company without a link sends nothing.
-2. Under **Doctypes**, switch on what goes to Tally. With several companies, open **Items** there to choose the ones that get every new item.
+2. Under **Doctypes**, switch on what goes to Tally. It is sent when it is saved or submitted. Cancel, delete and change values are add-ons: open a doctype to switch them on for it. With several companies, open **Items** there to choose the ones that get every new item.
 3. Under **Ledgers**, press **Check in Tally**. Create the ledgers that are missing in Tally, or type the name Tally uses.
 4. Send one small invoice to a test company first, and compare it in Tally.
 
-## 8. On the ERPNext server, if the System check asks for it
+## 9. On the ERPNext server, if the System check asks for it
 
 *On the ERPNext server, in the bench folder. Replace `<site>` with the name of your site.*
 
@@ -129,10 +161,10 @@ Needed only when Tally runs: on a computer in our office, and ERPNext is somewhe
    bench restart
    ```
 
-## 9. Every day
+## 10. Every day
 
 *For everyone*
 
 1. Keep the Tally computer on, with TallyPrime and your companies open.
 2. If Tally is closed, documents wait and are sent within 10 minutes of it being open again.
-3. Look at the bell and at **Reconciliation** once a day.
+3. Look at **Errors** and **Reconciliation** once a day.

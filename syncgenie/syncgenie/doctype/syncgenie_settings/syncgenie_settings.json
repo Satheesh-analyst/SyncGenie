@@ -5,13 +5,13 @@
  "engine": "InnoDB",
  "field_order": [
   "enabled",
+  "connect_by",
   "tally_url",
   "tally_place",
   "timeout",
   "auto_retry",
   "max_attempts",
   "keep_logs_days",
-  "notify_user",
   "cb1",
   "round_off_ledger",
   "discount_ledger",
@@ -24,11 +24,18 @@
   "sb0",
   "sync_customers",
   "sync_items",
+  "sync_suppliers",
   "sync_invoices",
   "rename_items",
   "customer_companies",
+  "supplier_group",
+  "supplier_approved_state",
   "items_everywhere",
   "return_from_tally",
+  "sb_addons",
+  "invoice_cancel",
+  "invoice_delete",
+  "invoice_edit",
   "sb1",
   "companies",
   "sb2",
@@ -40,6 +47,14 @@
    "fieldtype": "Check",
    "label": "Live sync",
    "default": "1"
+  },
+  {
+   "fieldname": "connect_by",
+   "fieldtype": "Select",
+   "label": "Connect to Tally with",
+   "options": "Connection key\nDirect address",
+   "default": "Connection key",
+   "description": "Connection key: the SyncGenie Connector on the Tally computer asks this site for work. Direct address: this server opens the address below."
   },
   {
    "fieldname": "tally_url",
@@ -76,12 +91,6 @@
    "fieldtype": "Int",
    "label": "Keep request details (days)",
    "default": "90"
-  },
-  {
-   "fieldname": "notify_user",
-   "fieldtype": "Check",
-   "label": "Tell the person who saved it",
-   "default": "1"
   },
   {
    "fieldname": "cb1",
@@ -156,6 +165,12 @@
    "default": "1"
   },
   {
+   "fieldname": "sync_suppliers",
+   "fieldtype": "Check",
+   "label": "Suppliers",
+   "default": "1"
+  },
+  {
    "fieldname": "sync_invoices",
    "fieldtype": "Check",
    "label": "Sales invoices and credit notes",
@@ -171,8 +186,20 @@
    "fieldname": "customer_companies",
    "fieldtype": "Select",
    "label": "A new customer goes to",
-   "options": "All linked companies\nThe company of the customer's Lead",
+   "options": "All linked companies\nThe company of the customer's Lead\nThe company of the customer's CRM Deal",
    "default": "All linked companies"
+  },
+  {
+   "fieldname": "supplier_group",
+   "fieldtype": "Data",
+   "label": "Group for suppliers",
+   "default": "Sundry Creditors"
+  },
+  {
+   "fieldname": "supplier_approved_state",
+   "fieldtype": "Data",
+   "label": "Only suppliers in this approval state",
+   "description": "States of the Supplier workflow, with a comma between them. Empty = every supplier."
   },
   {
    "fieldname": "items_everywhere",
@@ -185,6 +212,29 @@
    "fieldtype": "Check",
    "label": "Credit note starts with the values in Tally",
    "default": "1"
+  },
+  {
+   "fieldname": "sb_addons",
+   "fieldtype": "Section Break",
+   "label": "Add-ons of sales invoices and credit notes"
+  },
+  {
+   "fieldname": "invoice_cancel",
+   "fieldtype": "Check",
+   "label": "Cancel in Tally too",
+   "default": "0"
+  },
+  {
+   "fieldname": "invoice_delete",
+   "fieldtype": "Check",
+   "label": "Delete in Tally too",
+   "default": "0"
+  },
+  {
+   "fieldname": "invoice_edit",
+   "fieldtype": "Check",
+   "label": "Change values before sending",
+   "default": "0"
   },
   {
    "fieldname": "sb1",
@@ -210,7 +260,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-23 20:00:00",
+ "modified": "2027-01-01 10:00:00",
  "modified_by": "Administrator",
  "module": "SyncGenie",
  "name": "SyncGenie Settings",

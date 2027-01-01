@@ -24,7 +24,7 @@ class Tally:
     def __init__(self):
         self.books, self.open, self.requests = {}, [], []
         self.names, self.mode, self.next_id = {}, "ok", 55000
-        self.reads = None
+        self.reads, self.duplicates = None, "modify"  # duplicates: Tally's own import setting
 
     def add(self, name):
         self.books[name] = books()
@@ -72,7 +72,8 @@ class Tally:
             return INFO + out + "</COLLECTION></DATA></BODY></ENVELOPE>"
         if "TCConnectorList" in body:
             t = re.search(r"<TYPE>(\w+)</TYPE>", body.split("TDLMESSAGE")[1]).group(1)
-            return rows(t.upper(), [self.names.get(n, n.title()) for n in b[t]])
+            def parent(k): return b[t][k].findtext("PARENT") or "" if b[t][k] is not None else ""
+            return "<ENVELOPE><BODY><DATA><COLLECTION>" + "".join(f'<{t.upper()} NAME="{html.escape(self.names.get(k, k.title()))}"><PARENT>{html.escape(parent(k))}</PARENT><OPENINGBALANCE>{b.get("opening", {}).get(k, 0)}</OPENINGBALANCE></{t.upper()}>' for k in b[t]) + "</COLLECTION></DATA></BODY></ENVELOPE>"
         if "TSVouchers" in body:
             start, end = (re.search(rf'<{t} TYPE="Date">(\d+)<', body).group(1) for t in ("SVFROMDATE", "SVTODATE"))
             only = re.search(r"\$MasterID = (\d+)<", body)
@@ -81,7 +82,7 @@ class Tally:
                 if start <= v["el"].findtext("DATE") <= end and (not only or only.group(1) == v["id"]):
                     f = lambda t: html.escape(v["el"].findtext(t) or "")
                     out += (f'<VOUCHER VCHTYPE="{f("VOUCHERTYPENAME")}"><DATE TYPE="Date">{f("DATE")}</DATE><VOUCHERNUMBER>{f("VOUCHERNUMBER")}</VOUCHERNUMBER><REFERENCE>{f("REFERENCE")}</REFERENCE>'
-                            f'<VOUCHERTYPENAME>{f("VOUCHERTYPENAME")}</VOUCHERTYPENAME><ISCANCELLED TYPE="Logical">{"Yes" if v.get("cancelled") else "No"}</ISCANCELLED><MASTERID TYPE="Number"> {v["id"]}</MASTERID>' + (f'<PARTYLEDGERNAME>{f("PARTYLEDGERNAME")}</PARTYLEDGERNAME><AMOUNT TYPE="Amount">{v["el"].findtext("LEDGERENTRIES.LIST/AMOUNT") if not v.get("cancelled") else ""}</AMOUNT>' if ", Amount" in body else "") + f'</VOUCHER>')
+                            f'<VOUCHERTYPENAME>{f("VOUCHERTYPENAME")}</VOUCHERTYPENAME><ISCANCELLED TYPE="Logical">{"Yes" if v.get("cancelled") else "No"}</ISCANCELLED><MASTERID TYPE="Number"> {v["id"]}</MASTERID>' + (f'<PARTYLEDGERNAME>{f("PARTYLEDGERNAME")}</PARTYLEDGERNAME><AMOUNT TYPE="Amount">{v["el"].findtext("LEDGERENTRIES.LIST/AMOUNT") or v["el"].findtext("ALLLEDGERENTRIES.LIST/AMOUNT") if not v.get("cancelled") else ""}</AMOUNT>' if ", Amount" in body else "") + f'</VOUCHER>')
             return f"<ENVELOPE><BODY><DATA><COLLECTION>{out}</COLLECTION></DATA></BODY></ENVELOPE>"
         if "TSReadLedger" in body:
             el = b["Ledger"].get(html.unescape(re.search(r'\$Name = "(.*?)"<', body).group(1)).lower())
@@ -126,6 +127,8 @@ class Tally:
             if el.get("ACTION") == "Alter":
                 if name.lower() not in have:
                     return self.err(f"{store} '{name}' does not exist!")
+                if self.duplicates == "ignore" and "<IMPORTDUPS>@@DUPMODIFY</IMPORTDUPS>" not in body:
+                    return "<RESPONSE><CREATED>0</CREATED><ALTERED>0</ALTERED><IGNORED>1</IGNORED><ERRORS>0</ERRORS></RESPONSE>"
                 have.pop(name.lower())
                 changed += 1
             else:
@@ -223,6 +226,9 @@ for dt, fields in {"Error Log": ("method", "error"), "Client Script": ("dt", "en
                    "Lead": ("lead_name", "company", "mobile_no", "phone", "whatsapp_no", "email_id", "website")}.items():
     SCHEMA.setdefault(dt, {"module": "Core", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": []}); have = {f[0] for f in SCHEMA[dt]["fields"]}
     SCHEMA[dt]["fields"] += [[f, "Check" if f == "enabled" else "Data", "", f] for f in fields if f not in have]
+for dt, fields in {"Workflow": ("document_type", "is_active", "workflow_state_field"), "Workflow Document State": ("state",), "CRM Deal": ("organization", "erpnext_customer", "custom_company")}.items():
+    SCHEMA[dt] = {"module": "Core", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": [[f, "Check" if f == "is_active" else "Link" if f == "custom_company" else "Data", "Company" if f == "custom_company" else "", f] for f in fields]}
+custom("Customer", ("crm_deal", "Data", "", "CRM Deal")); custom("Supplier", ("workflow_state", "Data", "", "State"))
 SCHEMA["Role"] = {"module": "Core", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": [["role_name", "Data", "", ""], ["desk_access", "Check", "", ""]]}
 SCHEMA["GST HSN Code"] = {"module": "GST India", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": []}
 SCHEMA.setdefault("Bank Account", {"module": "Accounts", "istable": 0, "issingle": 0, "is_submittable": 0, "fields": [[f, "Data", "", f] for f in ("account_name", "bank", "party_type", "party", "branch_code", "bank_account_no", "iban", "disabled", "is_default")]})
@@ -411,6 +417,19 @@ class Cache:
         self.d[k] = v; return True
     def delete(self, k): self.d.pop(k, None)
     def get(self, k): return self.d.get(k)
+    def execute_command(self, command, key, *v):  # the Redis commands of connector.py
+        with REDIS:
+            d = self.d
+            if command == "GET": return d.get(key)
+            if command == "SET": d[key] = v[0].encode(); return True
+            if command == "DEL": return int(d.pop(key, None) is not None)
+            if command == "EXISTS": return int(key in d)
+            if command == "RPUSH": d.setdefault(key, []).append(v[0].encode()); return len(d[key])
+            if command == "LPOP": return d[key].pop(0) if d.get(key) else None
+            if command == "LREM":
+                had = len(d.get(key, [])); d[key] = [x for x in d.get(key, []) if x != v[1].encode()]; return had - len(d[key])
+            raise NotImplementedError(command)
+REDIS = threading.Lock()
 
 
 def flt(v, p=None):
@@ -426,7 +445,7 @@ utils.today, utils.add_days = lambda: datetime.date.today().isoformat(), lambda 
 def add_months(d, n):
     d = utils.getdate(d); y, m = divmod(d.year * 12 + d.month - 1 + n, 12)
     return datetime.date(y, m + 1, min(d.day, calendar.monthrange(y, m + 1)[1])).isoformat()
-utils.add_months = add_months
+utils.add_months, utils.get_url = add_months, lambda path="": "http://demo.localhost" + path
 utils.now_datetime, utils.strip_html, utils.escape_html = lambda: datetime.datetime.now().isoformat(sep=" ", timespec="seconds"), lambda s: re.sub(r"<[^>]*>", "", s), lambda s: html.escape(str(s or ""))
 def throw(m, *a, **k): raise ValidationError(m)
 def whitelist(methods=None, **k):
@@ -441,7 +460,7 @@ def has_permission(dt, ptype="read", doc=None, throw=False):
     ok = frappe.session.user != "nobody@example.com" and not (dt == "Company" and COMPANIES.get(frappe.session.user) and doc not in COMPANIES[frappe.session.user])
     if throw and not ok: raise PermissionError_("Not permitted")
     return ok
-MESSAGES, OLD_APPS = [], []
+MESSAGES, OLD_APPS, HOOKS, HEADERS = [], [], {}, threading.local()  # HOOKS: app -> its doc_events
 def enqueue(method, queue=None, timeout=None, enqueue_after_commit=False, job_id=None, deduplicate=False, now=False, **kw):
     if not (deduplicate and any(j[3] == job_id for j in QUEUE)): QUEUE.append((method, kw, frappe.session.user, job_id))
 def only_for(roles):
@@ -453,10 +472,12 @@ def erase(dt, name):
     """A user's delete, in Frappe's order; an error undoes it."""
     doc, keep = get_doc(dt, name), copy.deepcopy(DB)
     try:
-        events = hooks.doc_events.get(dt, {})
-        if "on_trash" in events: get_attr(events["on_trash"])(doc, "on_trash")
+        groups = hooks.doc_events.get(dt, {}), hooks.doc_events["*"]
+        for events in groups:
+            if "on_trash" in events: get_attr(events["on_trash"])(doc, "on_trash")
         DB[dt].pop(name)
-        if "after_delete" in events: get_attr(events["after_delete"])(doc, "after_delete")
+        for events in groups:
+            if "after_delete" in events: get_attr(events["after_delete"])(doc, "after_delete")
     except Exception:
         DB.clear(); DB.update(keep)
         raise
@@ -469,7 +490,8 @@ import traceback
 frappe.__dict__.update(utils=utils, _=lambda s: s, throw=throw, whitelist=whitelist, only_for=only_for, get_roles=lambda *a: ROLES.get(frappe.session.user, ["Sales User"]),
     conf=AttrDict(), get_installed_apps=lambda: ["frappe", "erpnext", "syncgenie", *OLD_APPS], local=AttrDict(site="demo.localhost", flags=AttrDict()), flags=AttrDict(), session=AttrDict(user="Administrator"), cache=Cache(), log_error=log_error, get_traceback=traceback.format_exc,
     get_meta=get_meta, get_all=get_all, get_list=get_list, has_permission=has_permission, msgprint=lambda m, **k: MESSAGES.append((m, k)), clear_cache=lambda **k: None, get_doc=get_doc, get_cached_doc=get_doc, get_cached_value=get_value, delete_doc=delete_doc, parse_json=lambda v: json.loads(v) if isinstance(v, str) else v,
-    db=types.SimpleNamespace(sql=bank_sum, get_value=get_value, set_value=set_value, exists=exists, commit=lambda: None, rollback=lambda: None, count=lambda dt, filters=None: len(get_all(dt, filters)), delete=db_delete),
+    get_attr=get_attr, get_hooks=lambda name=None, app_name=None: HOOKS.get(app_name, {}), get_request_header=lambda name, default=None: getattr(HEADERS, "now", {}).get(name) or default,
+    db=types.SimpleNamespace(get_singles_dict=lambda dt: DB.get(dt, {}).get(dt, {}), set_single_value=lambda dt, k, v: DB[dt][dt].update({k: v}), sql=bank_sum, get_value=get_value, set_value=set_value, exists=exists, commit=lambda: None, rollback=lambda: None, count=lambda dt, filters=None: len(get_all(dt, filters)), delete=db_delete),
     defaults=types.SimpleNamespace(get_user_default=lambda k, user=None: None, get_global_default=lambda k: "Nova Windows Private Limited"),
     enqueue=enqueue, publish_realtime=lambda *a, **k: POPUPS.append((a, k)), ValidationError=ValidationError, PermissionError=PermissionError_, Redirect=Redirect)
 sys.modules["frappe"], sys.modules["frappe.utils"] = frappe, utils
@@ -511,8 +533,8 @@ def invoice(name, dt="Sales Invoice", lines=(("SL001", 1, 1250.25, "Nos"), ("SLM
     names = ("Output SGST @ 9%", "Output CGST @ 9%") if sales else ("Input SGST", "Input CGST")
     d = new(dt, name=name, company=company, currency="INR", conversion_rate=1, posting_date="2026-12-22", transaction_date="2026-12-22", **{"customer" if sales else "supplier": party},
         items=[dict(name=f"{name}-i{n}", item_code=i, qty=q * sign, uom=u, conversion_factor=1, rate=r,  stock_qty=q * sign, stock_uom=u, base_amount=flt(q * r, 2) * sign, warehouse=f"Stores - {AB}", income_account=f"GST Sales @ 18% - {AB}", expense_account=f"Cost of Goods Sold - {AB}",
-                    delivery_date="2026-12-30", schedule_date="2026-12-30") for n, (i, q, r, u) in enumerate(lines)],
-        taxes=[dict(name=f"{name}-t{n[7]}", rate=9, charge_type="On Net Total", tax_amount=tax * sign, account_head=f"{n} - {AB}", base_tax_amount=tax * sign, category="Total", add_deduct_tax="Add") for n in names], base_discount_amount=discount * sign, base_grand_total=grand * sign,
+                    delivery_date="2026-12-30", schedule_date="2026-12-30", **({"base_net_amount": flt(q * r, 2) * sign} if dt == "Sales Invoice" else {})) for n, (i, q, r, u) in enumerate(lines)],
+        taxes=[dict(name=f"{name}-t{n[7]}", rate=9, charge_type="On Net Total", tax_amount=tax * sign, account_head=f"{n} - {AB}", base_tax_amount=tax * sign, **({"base_tax_amount_after_discount_amount": tax * sign} if dt == "Sales Invoice" else {}), category="Total", add_deduct_tax="Add") for n in names], base_discount_amount=discount * sign, base_grand_total=grand * sign,
         base_rounded_total=rounded * sign, base_rounding_adjustment=flt(rounded - grand, 2) * sign, is_return=int(sign < 0), **kw)
     d.insert()
     return d.submit() if submit else d
@@ -563,11 +585,15 @@ class Web(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "{}")
         module, name = self.path.removeprefix("/api/method/").rsplit(".", 1)
-        self.answer(getattr(importlib.import_module(module if module in ("syncgenie.api", "syncgenie.billing", "syncgenie.tally.bank") else "syncgenie.api"), name, None), body, self.headers.get("X-Frappe-CSRF-Token") == "demo")
-    def answer(self, fn, body, token=True):
+        HEADERS.now = self.headers
+        if module == "syncgenie.connector" and name in ("poll", "answer"):  # a guest with the key; must not wait for the job that waits for it
+            return self.answer(getattr(importlib.import_module(module), name), body, lock=threading.Lock())
+        self.answer(getattr(importlib.import_module(module if module in ("syncgenie.api", "syncgenie.billing", "syncgenie.connector", "syncgenie.tally.bank", "syncgenie.tally.live_sync") else "syncgenie.api"), name, None), body, self.headers.get("X-Frappe-CSRF-Token") == "demo")
+    def answer(self, fn, body, token=True, lock=None):
         try:
             if not token or not getattr(fn, "whitelisted", None): raise PermissionError_("Not permitted")
-            with LOCK: self.send(200, json.dumps({"message": fn(**body)}, default=str))
+            with lock or LOCK: data = json.dumps({"message": fn(**body)}, default=str)
+            self.send(200, data)
         except ValidationError as e:
             self.send(403 if isinstance(e, PermissionError_) else 417, json.dumps({"_server_messages": json.dumps([json.dumps({"message": str(e)})])}))
         except Exception:
@@ -580,7 +606,7 @@ def demo():
     LIVE = False
     api, tally = importlib.import_module("syncgenie.api"), importlib.import_module("syncgenie.tally.live_sync")
     T1, T2 = TALLY.open
-    api.save_settings({"timeout": 2, "tally_place": "Another place"}, companies=[{"company": CO, "tally_company": "NOVA WINDOWS PVT LTD", "enabled": 1}, {"company": "Testing Company", "tally_company": "Testing Company", "enabled": 1}]); api.quick_setup()
+    api.save_settings({"timeout": 2, "tally_place": "Another place", "connect_by": "Direct address", "invoice_edit": 1, "invoice_cancel": 1}, companies=[{"company": CO, "tally_company": "NOVA WINDOWS PVT LTD", "enabled": 1}, {"company": "Testing Company", "tally_company": "Testing Company", "enabled": 1}]); api.quick_setup()
     DB["User"] = {u: {"name": u, "full_name": n} for u, n in (("Administrator", "Administrator"), ("meena@example.com", "Meena R"), ("arun@example.com", "Arun K"), ("accounts@example.com", "Priya S"))}
     ROLES.update({"meena@example.com": ["Accounts User"], "arun@example.com": ["Accounts Manager"]})
     api.save_settings({"customer_companies": "The company of the customer's Lead"})
@@ -608,7 +634,7 @@ def demo():
     B = TALLY.books[T1]; keep = B["Ledger"].pop("output cgst @ 9%"); make("SINV-26-00117", party="Anand Interiors"); B["Ledger"]["output cgst @ 9%"] = keep
     frappe.session.user = "Administrator"
     new("Site Expense", name="EXP-0001", company=CO, expense_date=today, site_name="Avinashi Road", remarks="Labour", lines=[dict(account=f"Bank Charges - {AB}", debit=700), dict(account=f"Cash - {AB}", credit=700)]).insert().submit()
-    m = get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == "supplier")); m.enabled = 1; m.save(); get_doc("Supplier", "Glass House").save(); flush()
+    get_doc("Supplier", "Glass House").save(); flush()
     for t in ("purchase_invoice",): m = get_doc("SyncGenie Mapping", next(x["name"] for x in api.mapping_list() if x["template"] == t)); m.enabled = 1; m.save()
     new("Item", name="DOOR-01", item_name="Sample Door", item_group="Sliding", stock_uom="Nos", is_stock_item=1).store()
     for n, q in (("PINV-26-00004", 3), ("PINV-26-00005", 1)): invoice(n, dt="Purchase Invoice", party="Glass House", lines=(("DOOR-01", q, 122, "Nos"),)); DB["Purchase Invoice"][n].update(posting_date=today, supplier_name="Glass House"); n == "PINV-26-00004" and flush(); QUEUE.clear()
@@ -624,6 +650,7 @@ def demo():
         date = first
         for _n in range(back): date = (date - datetime.timedelta(days=1)).replace(day=1)
         for n in range(much): new("SyncGenie Activity", name=f"old-{back}-{n}", time=f"{date.isoformat()} 10:{n:02d}:00", action="created", document_type="Sales Invoice", document=f"SINV-OLD-{back}{n:03}", user="Meena R", tally_company=T1, message="Voucher created.").store()
+    api.save_settings({"invoice_edit": 0})  # the figures above were sent with the popup; a new site sends on submit
     LIVE = True
 
 

@@ -11,7 +11,7 @@ DOCTYPE = "SyncGenie Activity"
 
 def parse_title(title):
     """{action, document_type, document, tally_company, how} from a sync title, or None when it is not ours."""
-    m = re.match(r"Tally sync success(?: \(resync allowed\))?: (Customer|Item|Sales Invoice) (.+) -> (.*?)(?: \(([^()]*)\)?)?$", title)
+    m = re.match(r"Tally sync success(?: \(resync allowed\))?: (Customer|Supplier|Item|Sales Invoice) (.+) -> (.*?)(?: \(([^()]*)\)?)?$", title)
     if m:
         did = m.group(4) or ""
         action = next((a for a in ("cancelled", "altered", "renamed", "created") if a in did), "created")
@@ -21,7 +21,7 @@ def parse_title(title):
     m = re.match(r"Tally voucher (deleted|cancelled): (.+) -> (.*)$", title)
     if m:
         return {"action": m.group(1), "document_type": "Sales Invoice", "document": m.group(2), "tally_company": m.group(3), "how": "Deleted in ERPNext"}
-    m = re.match(r"Tally sync (failed|pending|note): (Customer|Item|Sales Invoice|Cancel|Delete) (.+)$", title)
+    m = re.match(r"Tally sync (failed|pending|note): (Customer|Supplier|Item|Sales Invoice|Cancel|Delete) (.+)$", title)
     if m:
         what = m.group(2)
         name, _, company = m.group(3).partition(" - details not stored in ") if m.group(1) == "note" else (m.group(3), "", "")
@@ -71,6 +71,8 @@ def add(later=False, **entry):
     entry.setdefault("time", now_datetime())
     if frappe.flags.get("tally_retry"):
         entry["how"] = "Automatic retry"
+    elif frappe.flags.get("tally_how") and entry["document_type"] in ("Sales Invoice", "Credit Note"):
+        entry["how"] = frappe.flags.tally_how
     if entry["document_type"] in ("Sales Invoice", "Credit Note"):
         d = frappe.db.get_value("Sales Invoice", entry["document"], ["company", "customer", "customer_name", "is_return"], as_dict=True)
         if d:

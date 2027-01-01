@@ -18,6 +18,7 @@
   "can_retry",
   "last_attempt",
   "sb1",
+  "edited",
   "request",
   "response"
  ],
@@ -122,6 +123,13 @@
    "label": "Details"
   },
   {
+   "fieldname": "edited",
+   "fieldtype": "Code",
+   "label": "Values changed before sending",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
    "fieldname": "request",
    "fieldtype": "Code",
    "label": "Sent to Tally",
@@ -137,7 +145,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-23 20:00:00",
+ "modified": "2027-01-01 10:00:00",
  "modified_by": "Administrator",
  "module": "SyncGenie",
  "name": "SyncGenie Log",

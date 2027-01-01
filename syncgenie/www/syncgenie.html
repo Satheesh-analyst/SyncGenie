@@ -12,10 +12,11 @@
     <nav class="side" id="side" aria-label="Main menu">
         <a class="logo" href="#overview"><img class="brand" src="/assets/syncgenie/images/icon.svg?v={{ version }}" alt=""><h1 aria-label="SyncGenie by Automategenie"><span>SyncGen<span class="gem">ı</span>e</span> <small>by Automategenie</small></h1></a>
         <button class="find" type="button" data-do="find"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.500"/><path d="M16 16l4.500 4.500"/></svg>Search<kbd>Ctrl K</kbd></button>
-        <a class="group" href="#overview" data-tab="overview"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7M6 9.500V20h12V9.500"/></svg>Overview<b id="to_do" hidden></b></a>
+        <a class="group" href="#overview" data-tab="overview"><svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7M6 9.500V20h12V9.500"/></svg>Overview</a>
         <button class="group" type="button" data-group="reconcile" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 8h13M14 5l3 3-3 3M20 16H7M10 13l-3 3 3 3"/></svg>Reconciliation<svg class="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
         <div class="fold"><ul><li><a class="item" href="#reconcile" data-tab="reconcile">Documents</a></li><li><a class="item" href="#bank" data-tab="bank">Bank</a></li></ul></div>
         <a class="group" href="#history" data-tab="history"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>Activity</a>
+        <a class="group" href="#errors" data-tab="errors"><svg viewBox="0 0 24 24"><path d="M12 4l9 16H3zM12 10v4.500M12 17.300v.200"/></svg>Errors<b id="to_do" hidden></b></a>
         {% if manager %}<a class="group" href="#doctypes" data-tab="doctypes"><svg viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5"/></svg>Doctypes</a>
         <a class="group" href="#customize" data-tab="customize"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/><rect x="3" y="3" width="18" height="18" rx="4"/></svg>Customize</a>
         <button class="group" type="button" data-group="setup" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4"/></svg>Setup<svg class="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
@@ -45,7 +46,7 @@
             <div class="result"></div>
         </div>
         <div class="page" id="reconcile" hidden>
-            <div class="title"><div><h2>Document reconciliation</h2><p>What ERPNext has, what was sent, and what Tally has now.</p></div><p class="when"></p></div>
+            <div class="title"><div><h2>Document reconciliation</h2><p>Value matching: what ERPNext has, what was sent, and what Tally has now.</p></div><p class="when"></p></div>
             <div class="types" role="group" aria-label="Document type"></div>
             <div class="filters">
                 <button class="filter_button" type="button" aria-expanded="false">Filters <span></span><svg class="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>

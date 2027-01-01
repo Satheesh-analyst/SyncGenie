@@ -39,6 +39,8 @@ def connection():
     """Step by step from this server to the linked companies. After the first step that fails, the rest is skipped."""
     lines, steps = [], (_address, _reach, _tally, _companies)
     names = ("Tally address", "Computer with Tally", "TallyPrime", "Companies")
+    if settings.by_key():
+        steps, names = (_connector, _tally, _companies), ("SyncGenie Connector", "TallyPrime", "Companies")
     for name, step in zip(names, steps):
         try:
             found = step()
@@ -52,6 +54,13 @@ def connection():
         if any(f["state"] == "bad" for f in found):
             return lines + [line(n, "skip", "Checked after the problem above is solved.") for n in names[names.index(name) + 1:]]
     return lines
+
+
+def _connector():
+    from syncgenie import connector
+
+    state, message = connector.check_line()
+    return [line("SyncGenie Connector", state, message, "connector")]
 
 
 def _target():
@@ -131,7 +140,7 @@ def _parts():
     if gone:
         return "bad", f"Not complete: {', '.join(gone)}. Run bench migrate for this site.", "install"
     if install.earlier_app():
-        return "bad", "The earlier app tally_sync is still installed on this site. SyncGenie stays paused until it is uninstalled, so that nothing goes to Tally twice.", "install"
+        return "bad", f"The app {install.earlier_app()} on this site sends the same documents to Tally. Keep only one of them on. SyncGenie stays paused until that app is uninstalled or its hooks are removed, so that nothing goes to Tally twice.", "install"
     return "ok", f"Version {__version__}, complete"
 
 
@@ -173,7 +182,7 @@ def _retry():
 
 def _popup():
     if not cint(settings.get().sync_invoices):
-        return "warn", "Sales invoices are switched off under Doctypes, so the button is not shown.", ""
+        return "warn", "Sales invoices are switched off under Doctypes, so they are not sent and the button is not shown.", ""
     old = [s.name for s in frappe.get_all("Client Script", filters={"dt": "Sales Invoice", "enabled": 1}, fields=["name", "script"]) if "push_configured_invoice" in (s.script or "")]
     if old:
         return "bad", f"The old Sync script is still on, so two buttons are shown. Switch off this Client Script: {', '.join(old)}", ""

@@ -20,7 +20,7 @@ from syncgenie.targets import TARGETS
 
 PAGE_ROLES = ("System Manager", "SyncGenie Manager", "Accounts Manager", "Accounts User")
 HISTORY_LIMIT = 1000
-CORE_TYPES = ("Sales Invoice", "Credit Note", "Customer", "Item")
+CORE_TYPES = ("Sales Invoice", "Credit Note", "Customer", "Supplier", "Item")
 
 
 def _page_dates(from_date, to_date, max_days):
@@ -232,7 +232,7 @@ def _page_reconcile(company, from_date, to_date):
             add("info", "Waiting for Tally", "Sent by the 10-minute job when Tally is available.", **base)
         elif memory is None:
             if d.docstatus == 1:
-                add("info", "Not synced", "The Sync button was not used yet.", **base)
+                add("info", "Not synced", "It was not sent yet. Open it and press Sync.", **base)
         else:
             moved = None
             if memory.get("voucher_id") and looked < 20:  # was its date changed in Tally?
@@ -282,7 +282,21 @@ def _page_reconcile(company, from_date, to_date):
     people = _full_names(r["sent_by"] for r in rows)
     for r in rows:
         r["sent_by"] = people.get(r["sent_by"], r["sent_by"])
-    return {"ok": True, "tally_company": tally_company, "rows": rows, "types": mapped["types"]}
+    return {"ok": True, "tally_company": tally_company, "rows": rows, "types": mapped["types"], "totals": _totals(rows)}
+
+
+def _totals(rows):
+    """Value matching by document type: what ERPNext has, what Tally has, and the difference. Cancelled ones count as nothing on that side."""
+    found = {}
+    for r in rows:
+        kind = r["type"] if r.get("mapped") else "Credit Note" if "credit" in r["type"].casefold() else "Sales Invoice"  # a voucher that only Tally has
+        t = found.setdefault(kind, {"type": kind, "documents": 0, "match": 0, "problems": 0, "erp": 0.0, "tally": 0.0})
+        t["documents"] += 1
+        t["match"] += r["level"] == "ok"
+        t["problems"] += r["level"] == "problem"
+        t["erp"] += flt(r["erp_amount"]) if r["erp_state"] == "Submitted" else 0
+        t["tally"] += flt(r["tally_amount"])
+    return [{**t, "erp": flt(t["erp"], 2), "tally": flt(t["tally"], 2), "difference": flt(t["tally"] - t["erp"], 2)} for t in found.values()]
 
 
 def _mapped_rows(company, start, end, everything):
@@ -304,7 +318,7 @@ def _mapped_rows(company, start, end, everything):
         logs, names = {}, [d.name for d in docs]
         for i in range(0, len(names), 200):
             for l in frappe.get_all("SyncGenie Log", filters={"reference_doctype": doctype, "reference_name": ["in", names[i:i + 200]], "company": company}, limit_page_length=0,
-                                    fields=["name", "reference_name", "mapping", "status", "message", "voucher_id", "last_attempt", "owner"]):
+                                    fields=["name", "reference_name", "mapping", "status", "message", "voucher_id", "last_attempt", "owner", "edited"]):
                 logs[l.reference_name] = l
         for d in docs:
             log = logs.get(d.name)
@@ -319,6 +333,7 @@ def _mapped_rows(company, start, end, everything):
             amount = next((abs(flt(d.get(f), 2)) for f in ("base_rounded_total", "base_paid_amount", "total_debit") if flt(d.get(f))), None)
             if amount is None and flt(d.get("base_grand_total")):
                 amount = float(int(abs(flt(d.base_grand_total)) + 0.5))  # it is sent as a full rupee
+            changed = engine.edited_total(log.edited) if log and cint(mapping.edit_values) else None  # the figure typed in the popup
             sent, note = bool(log and log.status in ("Success", "Cancelled")), ""
             if d.docstatus == 2:
                 if voucher and not voucher["cancelled"]:
@@ -329,6 +344,8 @@ def _mapped_rows(company, start, end, everything):
                     continue
             elif voucher and voucher["cancelled"]:
                 level, status, note = "problem", "Cancelled only in Tally", "Still submitted in ERPNext."
+            elif voucher and changed and amount is not None and voucher["amount"] is not None and abs(voucher["amount"] - changed) < 0.005 <= abs(changed - amount):
+                level, status, note = "info", "Changed before sending", f"Sent with {_more_or_less(changed - amount)} than ERPNext, from the Sync popup."
             elif voucher:
                 differs = amount is not None and voucher["amount"] is not None and abs(voucher["amount"] - amount) >= 0.005
                 level, status = ("problem", "Amount differs") if differs else ("ok", "Match")
@@ -341,7 +358,7 @@ def _mapped_rows(company, start, end, everything):
                 level, status, note = "info", "Not synced", "Open it and press Sync."
             rows.append({"level": level, "status": status, "note": note, "name": d.name, "type": doctype, "mapped": 1, "date": str(d.get(date)), "time": "",
                          "party": next((d.get(f) for f in have[:6] if d.get(f)), "") or "", "erp_state": "Cancelled" if d.docstatus == 2 else "Submitted", "erp_amount": amount,
-                         "sent": amount if sent else None, "sent_at": str(log.last_attempt or "")[:19] if sent else "", "sent_by": log.owner if sent else "", "sent_state": "sent" if sent else "not_sent",
+                         "sent": (changed or amount) if sent else None, "sent_at": str(log.last_attempt or "")[:19] if sent else "", "sent_by": log.owner if sent else "", "sent_state": "sent" if sent else "not_sent",
                          "tally_state": ("Cancelled" if voucher["cancelled"] else "Active") if voucher else "", "tally_amount": voucher["amount"] if voucher and not voucher["cancelled"] else None,
                          "tally_number": voucher["number"] if voucher else "", "voucher_id": voucher["id"] if voucher else "", "log": log.name if log else ""})
     return {"rows": rows, "types": types}
@@ -455,6 +472,7 @@ def _page_attention():
     def add(state, doctype, name, message, time, why="", log="", **more):
         rows.append({"state": state, "doctype": doctype, "name": name, "message": message or "", "time": str(time)[:19], "action": why, "log": log, "party": "", "company": "", **more})
 
+    edit = settings.addon("invoice_edit")
     unsure = {r.entry for r in store.rows(live_sync._UNSURE_KEY)}
     pending, cancels = store.rows(live_sync._PENDING_KEY), store.rows(live_sync._CANCEL_KEY)
     waiting = {r.entry for r in pending + cancels}
@@ -474,7 +492,7 @@ def _page_attention():
     for r in failed:
         if r.entry in invoices and invoices[r.entry].docstatus == 1:
             lost = r.entry in unsure
-            invoice("check" if lost else "failed", r, "Tally did not answer, so it may already be there. Press Look in Tally." if lost else r.value, "look" if lost else "open")
+            invoice("check" if lost else "failed", r, "Tally did not answer, so it may already be there. Press Look in Tally." if lost else r.value, "look" if lost else "open" if edit else "retry")
     for r in pending:
         why = reasons.get(r.entry) or "Tally was not available."
         person = r.entry not in unsure and why.startswith(NEEDS_A_PERSON)  # it stays in the queue, but somebody has to solve this first
@@ -482,7 +500,7 @@ def _page_attention():
         invoice("failed" if person else "waiting", r, lost if r.entry in unsure else why, "now")
     for r in cancels:
         invoice("waiting", r, "Cancelled in ERPNext. Will be cancelled in Tally as soon as Tally is available.", "now")
-    for doctype in ("Customer", "Item"):
+    for doctype in ("Customer", "Supplier", "Item"):
         for topic, state in ((live_sync._FAILED_KEY, "failed"), (live_sync._BLOCKED_KEY, "blocked")):
             for r in store.rows(f"{topic}::{doctype}"):
                 if frappe.db.exists(doctype, r.entry):

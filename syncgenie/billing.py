@@ -17,14 +17,15 @@ METHODS = {"upi": "UPI", "card": "Card", "netbanking": "Net banking"}
 
 # Names, prices (rupees a month) and texts. A module: name, text, page.
 PLANS = [
-    {"key": "economy", "title": "Economy", "price": 1999, "text": "Sales invoices and credit notes, live in Tally.", "modules": [
-        ["Sales invoices", "Checked in the Sync popup, then sent", "doctypes/invoices"],
+    {"key": "economy", "title": "Economy", "price": 1999, "text": "Live sync on submit, without extra steps.", "modules": [
+        ["Sales invoices", "In Tally as soon as they are submitted", "doctypes/invoices"],
         ["Credit notes", "With the values the invoice has in Tally", "doctypes/invoices"],
-        ["Customers and items", "What an invoice needs in Tally, created there", "doctypes"],
+        ["Customers, suppliers and items", "With addresses, GST and bank details, on save", "doctypes"],
         ["Document reconciliation", "ERPNext, sent and Tally side by side", "reconcile"],
         ["Activity and alerts", "Every sync with its errors, and automatic retry", "history"]]},
-    {"key": "premium", "title": "Premium", "price": 4999, "text": "Every doctype, mapped your way.", "modules": [
-        ["Add-on doctypes", "Suppliers, purchases, payments, journals, stock and orders", "doctypes"],
+    {"key": "premium", "title": "Premium", "price": 4999, "text": "Add-ons and every other doctype, your way.", "modules": [
+        ["Cancel, delete, change values", "Add-ons you switch on for each doctype", "doctypes"],
+        ["Add-on doctypes", "Purchases, payments, journals, stock and orders, live on submit", "doctypes"],
         ["Customize", "Add any doctype, also your own, and map its fields", "customize"],
         ["Conditions", "Send a document only when your rule is met", "customize"],
         ["Bank reconciliation", "ERPNext, Tally and your bank statement", "bank"]]},
